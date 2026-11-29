@@ -10,9 +10,26 @@ from ai_workflow.security.http_client import create_async_client
 
 
 @dataclass(frozen=True, slots=True)
+class ToolDefinition:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+    extra_content: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChatMessage:
     role: str
     content: str
+    tool_call_id: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +50,7 @@ class ChatUsage:
 class ChatCompletion:
     text: str
     usage: ChatUsage
+    tool_calls: tuple[ToolCall, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +61,7 @@ class ChatRequest:
     max_output_tokens: int | None = None
     response_format: str = "text"
     timeout_seconds: int = 240
+    tools: list[ToolDefinition] | None = None
 
 
 class ChatProvider(Protocol):
@@ -124,13 +143,46 @@ class OpenAICompatibleChatProvider:
         client: httpx.AsyncClient,
         request: ChatRequest,
     ) -> ChatCompletion:
+        import json
+
+        serialized_messages: list[dict[str, Any]] = []
+        for message in request.messages:
+            msg_payload: dict[str, Any] = {"role": message.role, "content": message.content}
+            if message.tool_call_id is not None:
+                msg_payload["tool_call_id"] = message.tool_call_id
+            if message.tool_calls:
+                serialized_tcs: list[dict[str, Any]] = []
+                for tc in message.tool_calls:
+                    tc_payload: dict[str, Any] = {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments),
+                        },
+                    }
+                    if tc.extra_content is not None:
+                        tc_payload["extra_content"] = tc.extra_content
+                    serialized_tcs.append(tc_payload)
+                msg_payload["tool_calls"] = serialized_tcs
+            serialized_messages.append(msg_payload)
+
         body: dict[str, Any] = {
             "model": request.model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
+            "messages": serialized_messages,
         }
+        if request.tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                }
+                for tool in request.tools
+            ]
         if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.max_output_tokens is not None:
@@ -163,7 +215,37 @@ class OpenAICompatibleChatProvider:
             msg = "Chat provider returned no choices"
             raise RuntimeError(msg)
         message = choices[0].get("message") or {}
+        raw_tool_calls = message.get("tool_calls") or []
+        parsed_tool_calls: list[ToolCall] = []
+        for raw_tc in raw_tool_calls:
+            if not isinstance(raw_tc, dict):
+                continue
+            fn = raw_tc.get("function") or {}
+            tc_name = fn.get("name")
+            tc_args_raw = fn.get("arguments", "{}")
+            if isinstance(tc_args_raw, str):
+                try:
+                    tc_args = json.loads(tc_args_raw) if tc_args_raw else {}
+                except json.JSONDecodeError:
+                    tc_args = {}
+            elif isinstance(tc_args_raw, dict):
+                tc_args = tc_args_raw
+            else:
+                tc_args = {}
+            if isinstance(tc_name, str) and tc_name:
+                extra_content = raw_tc.get("extra_content")
+                parsed_tool_calls.append(
+                    ToolCall(
+                        id=str(raw_tc.get("id") or ""),
+                        name=tc_name,
+                        arguments=tc_args if isinstance(tc_args, dict) else {},
+                        extra_content=extra_content if isinstance(extra_content, dict) else None,
+                    )
+                )
+
         text = message.get("content")
+        if text is None and parsed_tool_calls:
+            text = ""
         if not isinstance(text, str):
             msg = "Chat provider returned empty content"
             raise RuntimeError(msg)
@@ -174,7 +256,7 @@ class OpenAICompatibleChatProvider:
             completion_tokens=int(usage_raw.get("completion_tokens") or 0),
             total_tokens=int(usage_raw.get("total_tokens") or 0),
         )
-        return ChatCompletion(text=text, usage=usage)
+        return ChatCompletion(text=text, usage=usage, tool_calls=tuple(parsed_tool_calls))
 
 
 def is_retryable_status(status_code: int) -> bool:

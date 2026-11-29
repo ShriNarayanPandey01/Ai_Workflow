@@ -30,6 +30,19 @@ public class SemanticValidator {
             "human.review@1",
             "control.for-each@1",
             "control.loop@1",
+            "ai.agent@1",
+            "research.deep-research@1",
+            "action.cleanup-plan@1",
+            "action.cleanup-execute@1");
+    private static final Set<String> TOOL_TARGET_FORBIDDEN = Set.of(
+            "human.approval@1",
+            "human.review@1",
+            "control.for-each@1",
+            "control.loop@1",
+            "control.collect@1",
+            "data.input@1",
+            "data.output@1",
+            "ai.agent@1",
             "research.deep-research@1",
             "action.cleanup-plan@1",
             "action.cleanup-execute@1");
@@ -148,6 +161,50 @@ public class SemanticValidator {
             if (source == null) {
                 continue;
             }
+            if ("tool".equals(edge.edgeType)) {
+                if (!"ai.agent".equals(baseType(source.type))) {
+                    errors.add(new SemanticIssue(
+                            "EDGE_INVALID_SOURCE",
+                            "Tool edge source must be an ai.agent node, got " + source.type,
+                            null,
+                            edge.id,
+                            "/edges"));
+                }
+                if (target != null) {
+                    NodeManifest targetManifest = catalog.manifests().get(target.type);
+                    boolean durable = targetManifest != null
+                            && "durable-task".equals(
+                                    targetManifest.raw().path("capabilities").path("execution_mode").asText("inline"));
+                    if (durable || TOOL_TARGET_FORBIDDEN.contains(target.type)) {
+                        errors.add(new SemanticIssue(
+                                "TOOL_TARGET_UNSUPPORTED",
+                                "Node type " + target.type + " cannot be attached as an agent tool",
+                                null,
+                                edge.id,
+                                "/edges"));
+                    }
+                }
+                continue;
+            }
+            if ("agent_relation".equals(edge.edgeType)) {
+                if (!"ai.agent".equals(baseType(source.type))) {
+                    errors.add(new SemanticIssue(
+                            "EDGE_INVALID_SOURCE",
+                            "Agent relation edge source must be an ai.agent node, got " + source.type,
+                            null,
+                            edge.id,
+                            "/edges"));
+                }
+                if (target != null && !"ai.agent".equals(baseType(target.type))) {
+                    errors.add(new SemanticIssue(
+                            "EDGE_INVALID_TARGET",
+                            "Agent relation edge target must be an ai.agent node, got " + target.type,
+                            null,
+                            edge.id,
+                            "/edges"));
+                }
+                continue;
+            }
             NodeManifest manifest = catalog.manifests().get(source.type);
             if (manifest == null) {
                 continue;
@@ -170,6 +227,9 @@ public class SemanticValidator {
             adjacency.put(node.id, new ArrayList<>());
         }
         for (Graph.Edge edge : graph.edges) {
+            if (!edge.isData()) {
+                continue;
+            }
             if (adjacency.containsKey(edge.sourceNodeId) && adjacency.containsKey(edge.targetNodeId)) {
                 adjacency.get(edge.sourceNodeId).add(new Adj(edge.targetNodeId, edge.sourcePort, edge.id));
             }
@@ -251,12 +311,16 @@ public class SemanticValidator {
                         .map(node -> node.id)
                         .collect(java.util.stream.Collectors.toSet())
                 : Set.of();
+        Set<UUID> agentManaged = graph.agentManagedNodeIds();
         for (Graph.Node node : graph.nodes) {
             NodeManifest manifest = catalog.manifests().get(node.type);
             if (manifest == null) {
                 continue;
             }
-            List<Graph.Edge> incoming = graph.incoming(node.id);
+            if (agentManaged.contains(node.id)) {
+                continue;
+            }
+            List<Graph.Edge> incoming = graph.incomingData(node.id);
             List<ResolvedBinding> effective = bindingsFor(node, incoming);
             if (node.inputBindings == null) {
                 Map<String, Integer> passThrough = new HashMap<>();
@@ -823,12 +887,14 @@ public class SemanticValidator {
             }
             List<Edge> edges = new ArrayList<>();
             for (JsonNode edge : raw.path("edges")) {
+                String edgeType = edge.hasNonNull("edge_type") ? edge.get("edge_type").asText() : "data";
                 edges.add(new Edge(
                         UUID.fromString(edge.path("id").asText()),
+                        edgeType,
                         UUID.fromString(edge.path("source_node_id").asText()),
-                        edge.path("source_port").asText(),
+                        edge.path("source_port").asText(""),
                         UUID.fromString(edge.path("target_node_id").asText()),
-                        edge.path("target_port").asText()));
+                        edge.path("target_port").asText("")));
             }
             return new Graph(raw, nodes, edges);
         }
@@ -845,8 +911,38 @@ public class SemanticValidator {
             return edges.stream().filter(edge -> edge.targetNodeId.equals(nodeId)).toList();
         }
 
+        List<Edge> incomingData(UUID nodeId) {
+            return edges.stream()
+                    .filter(edge -> edge.isData() && edge.targetNodeId.equals(nodeId))
+                    .toList();
+        }
+
+        Set<UUID> agentManagedNodeIds() {
+            Set<UUID> managed = new HashSet<>();
+            Set<UUID> dataTargets = new HashSet<>();
+            for (Edge edge : edges) {
+                if ("tool".equals(edge.edgeType) || "agent_relation".equals(edge.edgeType)) {
+                    managed.add(edge.targetNodeId);
+                } else if (edge.isData()) {
+                    dataTargets.add(edge.targetNodeId);
+                }
+            }
+            managed.removeAll(dataTargets);
+            return managed;
+        }
+
         record Node(UUID id, String type, JsonNode config, List<ResolvedBinding> inputBindings) {}
 
-        record Edge(UUID id, UUID sourceNodeId, String sourcePort, UUID targetNodeId, String targetPort) {}
+        record Edge(
+                UUID id,
+                String edgeType,
+                UUID sourceNodeId,
+                String sourcePort,
+                UUID targetNodeId,
+                String targetPort) {
+            boolean isData() {
+                return "data".equals(edgeType);
+            }
+        }
     }
 }

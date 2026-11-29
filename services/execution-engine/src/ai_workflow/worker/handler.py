@@ -25,7 +25,9 @@ from ai_workflow.messaging.envelope import (
 )
 from ai_workflow.messaging.inbox import ClaimResult, PostgresInbox
 from ai_workflow.messaging.publisher import EventPublisher, PublisherHooks
+from ai_workflow.providers.chat import build_chat_provider
 from ai_workflow.runtime.cancel import CancelRegistry
+from ai_workflow.runtime.control.agent import AgentRuntime
 from ai_workflow.runtime.engine.engine import (
     ResumeValidationError,
     WorkflowRunCancelled,
@@ -150,6 +152,14 @@ class ExecutionCommandHandler:
         self._leases = lease_store
         self._definitions = definition_store
         self._http_client = http_client
+        self._agent_runtime = AgentRuntime(
+            chat_provider=build_chat_provider(
+                fake_llm=settings.fake_llm,
+                api_key=settings.chat_api_key,
+                base_url=settings.chat_base_url,
+            ),
+            default_base_url=settings.chat_base_url,
+        )
         if credential_resolver is not None:
             self._credential_resolver = credential_resolver
         else:
@@ -282,6 +292,7 @@ class ExecutionCommandHandler:
                 "credential_resolver": self._credential_resolver,
                 "task_dispatcher": dispatcher,
                 "definition_store": self._definitions,
+                "agent_runtime": self._agent_runtime,
             }
             if existing is not None:
                 outcome = await continue_workflow_from_checkpoint(
@@ -409,6 +420,7 @@ class ExecutionCommandHandler:
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
+                agent_runtime=self._agent_runtime,
             )
         except LeaseError:
             await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
@@ -598,6 +610,7 @@ class ExecutionCommandHandler:
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
+                agent_runtime=self._agent_runtime,
             )
         except LeaseError:
             await self._inbox.mark_failed(message_id=envelope.message_id)

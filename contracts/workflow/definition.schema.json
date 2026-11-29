@@ -159,8 +159,9 @@
         }
       }
     },
-    "workflowEdge": {
+    "dataEdge": {
       "type": "object",
+      "description": "Standard DAG dataflow/control edge. Omitted edge_type defaults to 'data'.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -171,6 +172,7 @@
       ],
       "properties": {
         "id": { "$ref": "#/$defs/uuid" },
+        "edge_type": { "type": "string", "const": "data" },
         "source_node_id": { "$ref": "#/$defs/uuid" },
         "source_port": { "$ref": "#/$defs/portName" },
         "target_node_id": { "$ref": "#/$defs/uuid" },
@@ -186,6 +188,97 @@
           ]
         }
       }
+    },
+    "toolEdgeSpec": {
+      "type": "object",
+      "description": "Overrides and guardrails for how an agent exposes and calls a tool-bound node.",
+      "additionalProperties": false,
+      "properties": {
+        "tool_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64
+        },
+        "description_override": { "type": ["string", "null"], "maxLength": 1024 },
+        "max_calls": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+        "require_approval": { "type": "boolean", "default": false },
+        "fixed_inputs": {
+          "type": "object",
+          "description": "Inputs pinned at design-time so the LLM cannot overwrite them.",
+          "additionalProperties": { "$ref": "#/$defs/jsonValue" },
+          "maxProperties": 64
+        }
+      }
+    },
+    "toolEdge": {
+      "type": "object",
+      "description": "Attaches a capability node (target) as a repeatable tool for an agent node (source).",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "edge_type",
+        "source_node_id",
+        "target_node_id"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "edge_type": { "type": "string", "const": "tool" },
+        "source_node_id": { "$ref": "#/$defs/uuid" },
+        "source_port": { "type": ["string", "null"], "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+        "target_node_id": { "$ref": "#/$defs/uuid" },
+        "target_port": { "type": ["string", "null"], "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+        "label": { "type": ["string", "null"], "maxLength": 128 },
+        "tool_spec": { "$ref": "#/$defs/toolEdgeSpec" }
+      }
+    },
+    "agentRelationSpec": {
+      "type": "object",
+      "description": "Protocol defining how source agent interacts with target agent.",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["order", "ask", "coordinate", "handoff", "critique"]
+        },
+        "bidirectional": { "type": "boolean", "default": false },
+        "max_turns": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+        "instructions": { "type": ["string", "null"], "maxLength": 2048 },
+        "response_mode": {
+          "type": "string",
+          "enum": ["sync_tool_return"],
+          "default": "sync_tool_return"
+        }
+      }
+    },
+    "agentRelationEdge": {
+      "type": "object",
+      "description": "Connects two agent nodes inside a multi-agent cluster.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "edge_type",
+        "source_node_id",
+        "target_node_id",
+        "relation"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "edge_type": { "type": "string", "const": "agent_relation" },
+        "source_node_id": { "$ref": "#/$defs/uuid" },
+        "source_port": { "type": ["string", "null"], "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+        "target_node_id": { "$ref": "#/$defs/uuid" },
+        "target_port": { "type": ["string", "null"], "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+        "label": { "type": ["string", "null"], "maxLength": 128 },
+        "relation": { "$ref": "#/$defs/agentRelationSpec" }
+      }
+    },
+    "workflowEdge": {
+      "oneOf": [
+        { "$ref": "#/$defs/dataEdge" },
+        { "$ref": "#/$defs/toolEdge" },
+        { "$ref": "#/$defs/agentRelationEdge" }
+      ]
     }
   },
   "type": "object",
