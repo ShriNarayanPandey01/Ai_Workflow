@@ -646,13 +646,17 @@ async def test_agent_tool_require_approval_interrupts_and_resumes(repo_contracts
         agent_runtime=agent_runtime,
     )
     assert isinstance(paused, WorkflowRunWaiting)
+    assert paused.approval_id is not None
+    assert paused.approval_request is not None
+    assert "request_payload" in paused.approval_request
+    assert "allowed_response_schema" in paused.approval_request
     assert fake_gmail.queries == []
 
     resumed = await resume_workflow(
         run_id=paused.run_id,
         waiting_reason="HUMAN",
         interrupt_id=paused.interrupt_id,
-        approval_id=None,
+        approval_id=paused.approval_id,
         task_id=None,
         decision={"decision": "approved"},
         definition=doc,

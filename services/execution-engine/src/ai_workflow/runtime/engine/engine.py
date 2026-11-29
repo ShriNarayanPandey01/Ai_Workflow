@@ -19,7 +19,7 @@ from ai_workflow.contracts.workflow.definition import (
 from ai_workflow.nodes.base import TransientNodeError
 from ai_workflow.providers.chat import FakeChatProvider
 from ai_workflow.runtime.cancel import CancelRegistry
-from ai_workflow.runtime.control.agent import AgentRuntime
+from ai_workflow.runtime.control.agent import AgentClusterCancelled, AgentRuntime
 from ai_workflow.runtime.control.foreach import ForEachControlError, ForEachRuntime
 from ai_workflow.runtime.engine.dispatch import (
     CollectInjectHandler,
@@ -575,6 +575,15 @@ async def _execute_loop(
                     retry=retry_policy,
                     context_factory=context_factory,
                 )
+        except AgentClusterCancelled as cancelled:
+            await _checkpoint_state(
+                checkpointer=checkpointer,
+                run_id=run_id,
+                state=state,
+                scheduler=scheduler,
+                max_payload_bytes=max_payload_bytes,
+            )
+            return WorkflowRunCancelled(run_id=run_id, reason=cancelled.reason, state=state)
         except WorkflowInterrupt as interrupt:
             save_interrupt(
                 state,
@@ -1082,10 +1091,11 @@ async def resume_workflow(
     node_id = str(interrupt.get("node_id", ""))
     node_type = str(interrupt.get("node_type", ""))
 
+    raw_deadline = state.runtime.get(RuntimeKeys.DEADLINE)
+    deadline = datetime.fromisoformat(raw_deadline) if isinstance(raw_deadline, str) else None
+
     if waiting_reason == "HUMAN":
-        if node_type != "ai.agent@1" and (
-            approval_id is None or str(interrupt.get("approval_id")) != str(approval_id)
-        ):
+        if approval_id is None or str(interrupt.get("approval_id")) != str(approval_id):
             msg = "approval_id does not match waiting interrupt"
             raise ResumeValidationError(msg)
         if task_id is not None:
@@ -1100,12 +1110,9 @@ async def resume_workflow(
                     "of approved or rejected"
                 )
                 raise ResumeValidationError(msg)
-            req = interrupt.get("approval_request") or {}
-            approval_key = req.get("approval_key") if isinstance(req, dict) else None
-            if isinstance(approval_key, str) and approval_key:
-                approvals = state.runtime.setdefault("_agent_tool_approvals", {})
-                if isinstance(approvals, dict):
-                    approvals[approval_key] = approved
+            approvals = state.runtime.setdefault("_agent_tool_approvals", {})
+            if isinstance(approvals, dict):
+                approvals[str(interrupt_id)] = approved
             scheduler = load_scheduler(state)
             if scheduler is None:
                 msg = "Waiting checkpoint has no scheduler state"
@@ -1131,6 +1138,7 @@ async def resume_workflow(
                 cancel_registry=cancel_registry,
                 pause_registry=pause_registry,
                 credential_resolver=credential_resolver,
+                deadline=deadline,
                 task_dispatcher=task_dispatcher,
                 agent_runtime=agent_runtime,
                 max_parallel_nodes=min(
@@ -1188,6 +1196,7 @@ async def resume_workflow(
         cancel_registry=cancel_registry,
         pause_registry=pause_registry,
         credential_resolver=credential_resolver,
+        deadline=deadline,
         task_dispatcher=task_dispatcher,
         agent_runtime=agent_runtime,
         max_parallel_nodes=min(

@@ -34,6 +34,18 @@ public class SemanticValidator {
             "research.deep-research@1",
             "action.cleanup-plan@1",
             "action.cleanup-execute@1");
+    private static final Set<String> TOOL_TARGET_FORBIDDEN = Set.of(
+            "human.approval@1",
+            "human.review@1",
+            "control.for-each@1",
+            "control.loop@1",
+            "control.collect@1",
+            "data.input@1",
+            "data.output@1",
+            "ai.agent@1",
+            "research.deep-research@1",
+            "action.cleanup-plan@1",
+            "action.cleanup-execute@1");
 
     private final NodeCatalogService catalog;
     private final ContractSchemaValidator schemas;
@@ -157,6 +169,20 @@ public class SemanticValidator {
                             null,
                             edge.id,
                             "/edges"));
+                }
+                if (target != null) {
+                    NodeManifest targetManifest = catalog.manifests().get(target.type);
+                    boolean durable = targetManifest != null
+                            && "durable-task".equals(
+                                    targetManifest.raw().path("capabilities").path("execution_mode").asText("inline"));
+                    if (durable || TOOL_TARGET_FORBIDDEN.contains(target.type)) {
+                        errors.add(new SemanticIssue(
+                                "TOOL_TARGET_UNSUPPORTED",
+                                "Node type " + target.type + " cannot be attached as an agent tool",
+                                null,
+                                edge.id,
+                                "/edges"));
+                    }
                 }
                 continue;
             }

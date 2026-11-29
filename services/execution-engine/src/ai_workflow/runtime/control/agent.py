@@ -49,6 +49,14 @@ class AgentRuntimeError(RuntimeError):
     """Raised when an agent cluster violates invariants or execution budgets."""
 
 
+class AgentClusterCancelled(RuntimeError):
+    """Raised when cooperative cancellation is observed inside an agent cluster."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Agent cluster cancelled: {reason}")
+
+
 class AgentCallFrame:
     """Encapsulated execution frame for one active agent invocation on the call stack."""
 
@@ -195,6 +203,7 @@ class AgentClusterFrame:
         step_seq: int = 0,
         completed: bool = False,
         final_output: JsonValue = None,
+        pending_approval: dict[str, JsonValue] | None = None,
     ) -> None:
         if not entry_node_id:
             msg = "entry_node_id is required"
@@ -215,6 +224,9 @@ class AgentClusterFrame:
         self._step_seq = step_seq
         self._completed = completed
         self._final_output = deepcopy(final_output)
+        self._pending_approval: dict[str, JsonValue] | None = (
+            deepcopy(pending_approval) if pending_approval is not None else None
+        )
 
     @property
     def entry_node_id(self) -> str:
@@ -243,6 +255,28 @@ class AgentClusterFrame:
     @property
     def final_output(self) -> JsonValue:
         return deepcopy(self._final_output)
+
+    @property
+    def pending_approval(self) -> dict[str, JsonValue] | None:
+        return deepcopy(self._pending_approval)
+
+    def set_pending_approval(
+        self,
+        *,
+        interrupt_id: str,
+        agent_node_id: str,
+        tool_name: str,
+        inputs: dict[str, JsonValue],
+    ) -> None:
+        self._pending_approval = {
+            "interrupt_id": interrupt_id,
+            "agent_node_id": agent_node_id,
+            "tool_name": tool_name,
+            "inputs": deepcopy(inputs),
+        }
+
+    def clear_pending_approval(self) -> None:
+        self._pending_approval = None
 
     @property
     def shared_board(self) -> tuple[dict[str, JsonValue], ...]:
@@ -308,6 +342,7 @@ class AgentClusterFrame:
             "step_seq": self._step_seq,
             "completed": self._completed,
             "final_output": deepcopy(self._final_output),
+            "pending_approval": deepcopy(self._pending_approval),
         }
 
     @classmethod
@@ -330,6 +365,7 @@ class AgentClusterFrame:
             if isinstance(board_raw, list)
             else []
         )
+        pending_approval_raw = raw.get("pending_approval")
         return cls(
             entry_node_id=str(raw["entry_node_id"]),
             stack=stack,
@@ -341,6 +377,9 @@ class AgentClusterFrame:
             step_seq=int(raw["step_seq"]) if isinstance(raw.get("step_seq"), int) else 0,
             completed=bool(raw.get("completed", False)),
             final_output=raw.get("final_output"),
+            pending_approval=dict(pending_approval_raw)
+            if isinstance(pending_approval_raw, dict)
+            else None,
         )
 
 
@@ -616,12 +655,18 @@ class AgentRuntime:
                 if deadline is not None and datetime.now(UTC) >= deadline:
                     msg = "Agent cluster exceeded run timeout"
                     raise AgentRuntimeError(msg)
-                if (
-                    cancel_registry is not None
-                    and await cancel_registry.is_cancelled(run_id) is not None
-                ):
-                    msg = "Agent cluster cancelled"
-                    raise AgentRuntimeError(msg)
+                if cancel_registry is not None:
+                    cancel_req = await cancel_registry.is_cancelled(run_id)
+                    if cancel_req is not None:
+                        _save_cluster_frame(state, frame)
+                        await checkpoint_state(
+                            checkpointer=checkpointer,
+                            run_id=run_id,
+                            state=state,
+                            scheduler=scheduler,
+                            max_payload_bytes=max_payload_bytes,
+                        )
+                        raise AgentClusterCancelled(cancel_req.reason)
 
                 current = frame.current_frame()
                 agent_node = nodes_by_id[current.agent_node_id]
@@ -806,16 +851,32 @@ class AgentRuntime:
             node_tool = toolbox.get_node_tool(tc.name)
             if node_tool is not None:
                 if node_tool.require_approval:
-                    approval_key = f"{frame.entry_node_id}:{tc.id}"
+                    merged_for_approval = node_tool.merge_inputs(tc.arguments)
+                    pending = frame.pending_approval
                     approvals = state.runtime.get(_APPROVALS_KEY)
-                    decision = (
-                        approvals.get(approval_key)
-                        if isinstance(approvals, dict)
-                        else None
-                    )
+                    decision = None
+                    if (
+                        isinstance(pending, dict)
+                        and pending.get("agent_node_id") == str(agent_node.id)
+                        and pending.get("tool_name") == node_tool.tool_name
+                        and pending.get("inputs") == merged_for_approval
+                        and isinstance(approvals, dict)
+                    ):
+                        interrupt_key = str(pending.get("interrupt_id", ""))
+                        if interrupt_key in approvals:
+                            decision = approvals.pop(interrupt_key)
+                            frame.clear_pending_approval()
                     if decision is None:
                         # Put the tool call back at the front so resume re-executes it
+                        interrupt_id = uuid4()
+                        approval_id = uuid4()
                         current.requeue_front_tool_call(tc)
+                        frame.set_pending_approval(
+                            interrupt_id=str(interrupt_id),
+                            agent_node_id=str(agent_node.id),
+                            tool_name=node_tool.tool_name,
+                            inputs=merged_for_approval,
+                        )
                         _save_cluster_frame(state, frame)
                         await checkpoint_state(
                             checkpointer=checkpointer,
@@ -825,16 +886,27 @@ class AgentRuntime:
                             max_payload_bytes=max_payload_bytes,
                         )
                         raise WorkflowInterrupt(
-                            interrupt_id=uuid4(),
+                            interrupt_id=interrupt_id,
                             waiting_reason="HUMAN",
                             node_id=UUID(frame.entry_node_id),
-                            approval_id=None,
+                            approval_id=approval_id,
                             node_type="ai.agent@1",
                             approval_request={
-                                "tool_name": node_tool.tool_name,
-                                "node_type": node_tool.target_node.type,
-                                "inputs": node_tool.merge_inputs(tc.arguments),
-                                "approval_key": approval_key,
+                                "request_payload": {
+                                    "tool_name": node_tool.tool_name,
+                                    "node_type": node_tool.target_node.type,
+                                    "inputs": merged_for_approval,
+                                },
+                                "allowed_response_schema": {
+                                    "type": "object",
+                                    "required": ["decision"],
+                                    "properties": {
+                                        "decision": {
+                                            "type": "string",
+                                            "enum": ["approved", "rejected"],
+                                        }
+                                    },
+                                },
                             },
                         )
                     if decision != "approved":
