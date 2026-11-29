@@ -246,7 +246,7 @@
         "instructions": { "type": ["string", "null"], "maxLength": 2048 },
         "response_mode": {
           "type": "string",
-          "enum": ["sync_tool_return", "async_message", "control_transfer"],
+          "enum": ["sync_tool_return"],
           "default": "sync_tool_return"
         }
       }

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from ai_workflow.contracts.common.types import JsonValue
 from ai_workflow.contracts.workflow.definition import (
@@ -26,6 +26,7 @@ from ai_workflow.providers.chat import (
     ToolDefinition,
 )
 from ai_workflow.runtime.engine.invoke import NodeInvoker, RetryingNodeInvoker
+from ai_workflow.runtime.graph.interrupt import WorkflowInterrupt
 from ai_workflow.runtime.graph.keys import RuntimeKeys
 from ai_workflow.runtime.graph.scheduler import SchedulerSnapshot
 from ai_workflow.runtime.graph.state import WorkflowState
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 _TOOL_NAME_SANITIZE = re.compile(r"[^a-zA-Z0-9_]+")
 _BOARD_POST_TOOL = "post_to_shared_board"
 _BOARD_READ_TOOL = "read_shared_board"
+_APPROVALS_KEY = "_agent_tool_approvals"
 
 
 class AgentRuntimeError(RuntimeError):
@@ -56,6 +58,7 @@ class AgentCallFrame:
         agent_node_id: str,
         remaining_turns: int,
         messages: list[dict[str, JsonValue]] | None = None,
+        pending_tool_calls: list[dict[str, JsonValue]] | None = None,
         caller_agent_id: str | None = None,
         caller_tool_call_id: str | None = None,
         relation_kind: str | None = None,
@@ -74,6 +77,11 @@ class AgentCallFrame:
         self._remaining_turns = remaining_turns
         self._messages: list[dict[str, JsonValue]] = (
             [deepcopy(m) for m in messages] if messages is not None else []
+        )
+        self._pending_tool_calls: list[dict[str, JsonValue]] = (
+            [deepcopy(tc) for tc in pending_tool_calls]
+            if pending_tool_calls is not None
+            else []
         )
 
     @property
@@ -97,6 +105,10 @@ class AgentCallFrame:
         return self._remaining_turns
 
     @property
+    def has_pending_tool_calls(self) -> bool:
+        return len(self._pending_tool_calls) > 0
+
+    @property
     def messages(self) -> tuple[dict[str, JsonValue], ...]:
         """Return a defensive copy of the conversation history."""
         return tuple(deepcopy(m) for m in self._messages)
@@ -113,6 +125,18 @@ class AgentCallFrame:
             raise ValueError(msg)
         self._messages.append(deepcopy(message))
 
+    def enqueue_pending_tool_calls(self, tool_calls: list[dict[str, JsonValue]]) -> None:
+        self._pending_tool_calls.extend(deepcopy(tc) for tc in tool_calls)
+
+    def pop_pending_tool_call(self) -> ToolCall:
+        if not self._pending_tool_calls:
+            msg = "No pending tool calls in frame"
+            raise AgentRuntimeError(msg)
+        return _dict_to_tool_call(self._pending_tool_calls.pop(0))
+
+    def requeue_front_tool_call(self, tc: ToolCall) -> None:
+        self._pending_tool_calls.insert(0, _tool_call_to_dict(tc))
+
     def to_json(self) -> dict[str, JsonValue]:
         return {
             "agent_node_id": self._agent_node_id,
@@ -121,6 +145,7 @@ class AgentCallFrame:
             "relation_kind": self._relation_kind,
             "remaining_turns": self._remaining_turns,
             "messages": deepcopy(self._messages),
+            "pending_tool_calls": deepcopy(self._pending_tool_calls),
         }
 
     @classmethod
@@ -129,6 +154,12 @@ class AgentCallFrame:
         messages = (
             [m for m in messages_raw if isinstance(m, dict)]
             if isinstance(messages_raw, list)
+            else []
+        )
+        pending_raw = raw.get("pending_tool_calls")
+        pending = (
+            [tc for tc in pending_raw if isinstance(tc, dict)]
+            if isinstance(pending_raw, list)
             else []
         )
         return cls(
@@ -146,6 +177,7 @@ class AgentCallFrame:
             if isinstance(raw.get("remaining_turns"), int)
             else 0,
             messages=messages,
+            pending_tool_calls=pending,
         )
 
 
@@ -433,13 +465,24 @@ class AgentToolbox:
     ) -> AgentToolbox:
         node_tools: dict[str, ToolBinding] = {}
         relation_tools: dict[str, RelationBinding] = {}
+        used_names: set[str] = set()
         has_coordinate = False
 
         for edge in workflow.tool_edges_for(agent_node.id):
             target = nodes_by_id[str(edge.target_node_id)]
             reg = registry.get_node(target.type)
             spec = edge.tool_spec or ToolEdgeSpec()
-            tool_name = spec.tool_name or _default_tool_name(target.type, target.id)
+            if spec.tool_name:
+                tool_name = spec.tool_name
+                if tool_name in used_names:
+                    msg = f"Duplicate explicit tool_name {tool_name!r} on agent {agent_node.id}"
+                    raise AgentRuntimeError(msg)
+            else:
+                tool_name = _unique_tool_name(
+                    _default_tool_name(target.type, target.id),
+                    used_names,
+                )
+            used_names.add(tool_name)
             description = spec.description_override or reg.manifest.description
 
             properties: dict[str, Any] = {}
@@ -485,11 +528,18 @@ class AgentToolbox:
 
             if edge.relation.kind == "coordinate":
                 has_coordinate = True
-                continue
 
             peer_id = str(edge.target_node_id if is_source else edge.source_node_id)
             peer = nodes_by_id[peer_id]
-            tool_name, llm_def = _build_relation_tool_def(peer, edge.relation, edge.label)
+            raw_name, llm_def = _build_relation_tool_def(peer, edge.relation, edge.label)
+            tool_name = _unique_tool_name(raw_name, used_names)
+            used_names.add(tool_name)
+            if tool_name != raw_name:
+                llm_def = ToolDefinition(
+                    name=tool_name,
+                    description=llm_def.description,
+                    parameters=llm_def.parameters,
+                )
             relation_tools[tool_name] = RelationBinding(
                 tool_name=tool_name,
                 edge=edge,
@@ -552,83 +602,59 @@ class AgentRuntime:
         cancel_registry: CancelRegistry | None,
         hooks: WorkflowRunHooks | None,
         max_payload_bytes: int,
+        max_node_executions: int,
         deadline: datetime | None,
         checkpoint_state: Callable[..., Awaitable[None]],
     ) -> NodeResult:
         nodes_by_id = workflow.node_by_id()
         frame = _load_or_init_cluster_frame(state, entry_node, entry_inputs)
         max_provider_calls = workflow.execution_policy.max_provider_calls
+        owned_providers: dict[tuple[str, str], OpenAICompatibleChatProvider] = {}
 
-        while frame.has_active_frames:
-            if deadline is not None and datetime.now(UTC) >= deadline:
-                msg = "Agent cluster exceeded run timeout"
-                raise AgentRuntimeError(msg)
-            if (
-                cancel_registry is not None
-                and await cancel_registry.is_cancelled(run_id) is not None
-            ):
-                msg = "Agent cluster cancelled"
-                raise AgentRuntimeError(msg)
+        try:
+            while frame.has_active_frames:
+                if deadline is not None and datetime.now(UTC) >= deadline:
+                    msg = "Agent cluster exceeded run timeout"
+                    raise AgentRuntimeError(msg)
+                if (
+                    cancel_registry is not None
+                    and await cancel_registry.is_cancelled(run_id) is not None
+                ):
+                    msg = "Agent cluster cancelled"
+                    raise AgentRuntimeError(msg)
 
-            current = frame.current_frame()
-            agent_node = nodes_by_id[current.agent_node_id]
+                current = frame.current_frame()
+                agent_node = nodes_by_id[current.agent_node_id]
 
-            frame.increment_provider_calls(max_calls=max_provider_calls)
-            current.consume_turn()
-
-            toolbox = AgentToolbox.compile(
-                agent_node=agent_node,
-                workflow=workflow,
-                registry=registry,
-                nodes_by_id=nodes_by_id,
-            )
-            provider = await self._resolve_provider(
-                agent_node=agent_node,
-                run_id=run_id,
-                workflow_version_id=workflow.workflow_version_id,
-                credential_resolver=credential_resolver,
-            )
-
-            tools = toolbox.llm_definitions()
-            completion = await provider.complete(
-                ChatRequest(
-                    model=str(agent_node.config["model"]),
-                    messages=[_dict_to_chat_message(m) for m in current.messages],
-                    temperature=_optional_float(agent_node.config.get("temperature")),
-                    max_output_tokens=_optional_int(agent_node.config.get("max_output_tokens")),
-                    tools=tools or None,
+                toolbox = AgentToolbox.compile(
+                    agent_node=agent_node,
+                    workflow=workflow,
+                    registry=registry,
+                    nodes_by_id=nodes_by_id,
                 )
-            )
 
-            current.append_message(
-                {
-                    "role": "assistant",
-                    "content": completion.text,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                            **(
-                                {"extra_content": tc.extra_content}
-                                if tc.extra_content is not None
-                                else {}
-                            ),
-                        }
-                        for tc in completion.tool_calls
-                    ],
-                }
-            )
-
-            if not completion.tool_calls:
-                finished = frame.pop_frame()
-                if not frame.has_active_frames:
-                    output_payload: JsonValue = {
-                        "text": completion.text,
-                        "turns": frame.step_seq,
-                        "provider_calls": frame.provider_calls,
-                    }
-                    frame.mark_completed(output_payload)
+                # Drain any queued tool calls from an earlier turn (e.g. after delegation)
+                if current.has_pending_tool_calls:
+                    switched = await self._process_pending_tool_calls(
+                        current=current,
+                        agent_node=agent_node,
+                        toolbox=toolbox,
+                        frame=frame,
+                        workflow=workflow,
+                        state=state,
+                        scheduler=scheduler,
+                        checkpointer=checkpointer,
+                        run_id=run_id,
+                        workspace_id=workspace_id,
+                        project_id=project_id,
+                        credential_resolver=credential_resolver,
+                        cancel_registry=cancel_registry,
+                        hooks=hooks,
+                        max_payload_bytes=max_payload_bytes,
+                        max_node_executions=max_node_executions,
+                        deadline=deadline,
+                        checkpoint_state=checkpoint_state,
+                    )
                     _save_cluster_frame(state, frame)
                     await checkpoint_state(
                         checkpointer=checkpointer,
@@ -637,15 +663,100 @@ class AgentRuntime:
                         scheduler=scheduler,
                         max_payload_bytes=max_payload_bytes,
                     )
-                    return NodeResult(outputs={"response": output_payload})
+                    if switched:
+                        continue
 
-                caller = frame.current_frame()
-                caller.append_message(
+                frame.increment_provider_calls(max_calls=max_provider_calls)
+                current.consume_turn()
+
+                provider = await self._resolve_provider(
+                    agent_node=agent_node,
+                    run_id=run_id,
+                    workflow_version_id=workflow.workflow_version_id,
+                    credential_resolver=credential_resolver,
+                    owned_providers=owned_providers,
+                )
+
+                tools = toolbox.llm_definitions()
+                completion = await provider.complete(
+                    ChatRequest(
+                        model=str(agent_node.config["model"]),
+                        messages=[_dict_to_chat_message(m) for m in current.messages],
+                        temperature=_optional_float(agent_node.config.get("temperature")),
+                        max_output_tokens=_optional_int(
+                            agent_node.config.get("max_output_tokens")
+                        ),
+                        tools=tools or None,
+                    )
+                )
+
+                current.append_message(
                     {
-                        "role": "tool",
-                        "tool_call_id": finished.caller_tool_call_id or "",
-                        "content": json.dumps({"result": completion.text}),
+                        "role": "assistant",
+                        "content": completion.text,
+                        "tool_calls": [_tool_call_to_dict(tc) for tc in completion.tool_calls],
                     }
+                )
+
+                if not completion.tool_calls:
+                    finished = frame.pop_frame()
+                    if not frame.has_active_frames:
+                        output_payload: JsonValue = {
+                            "text": completion.text,
+                            "turns": frame.step_seq,
+                            "provider_calls": frame.provider_calls,
+                        }
+                        frame.mark_completed(output_payload)
+                        _save_cluster_frame(state, frame)
+                        await checkpoint_state(
+                            checkpointer=checkpointer,
+                            run_id=run_id,
+                            state=state,
+                            scheduler=scheduler,
+                            max_payload_bytes=max_payload_bytes,
+                        )
+                        return NodeResult(outputs={"response": output_payload})
+
+                    caller = frame.current_frame()
+                    caller.append_message(
+                        {
+                            "role": "tool",
+                            "tool_call_id": finished.caller_tool_call_id or "",
+                            "content": json.dumps({"result": completion.text}),
+                        }
+                    )
+                    _save_cluster_frame(state, frame)
+                    await checkpoint_state(
+                        checkpointer=checkpointer,
+                        run_id=run_id,
+                        state=state,
+                        scheduler=scheduler,
+                        max_payload_bytes=max_payload_bytes,
+                    )
+                    continue
+
+                current.enqueue_pending_tool_calls(
+                    [_tool_call_to_dict(tc) for tc in completion.tool_calls]
+                )
+                await self._process_pending_tool_calls(
+                    current=current,
+                    agent_node=agent_node,
+                    toolbox=toolbox,
+                    frame=frame,
+                    workflow=workflow,
+                    state=state,
+                    scheduler=scheduler,
+                    checkpointer=checkpointer,
+                    run_id=run_id,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    credential_resolver=credential_resolver,
+                    cancel_registry=cancel_registry,
+                    hooks=hooks,
+                    max_payload_bytes=max_payload_bytes,
+                    max_node_executions=max_node_executions,
+                    deadline=deadline,
+                    checkpoint_state=checkpoint_state,
                 )
                 _save_cluster_frame(state, frame)
                 await checkpoint_state(
@@ -655,96 +766,173 @@ class AgentRuntime:
                     scheduler=scheduler,
                     max_payload_bytes=max_payload_bytes,
                 )
-                continue
 
-            for tc in completion.tool_calls:
-                step_id = frame.next_step_seq()
-                node_tool = toolbox.get_node_tool(tc.name)
-                if node_tool is not None:
-                    result_payload = await self._invoke_node_tool(
-                        binding=node_tool,
-                        args=tc.arguments,
-                        frame=frame,
-                        step_id=step_id,
-                        workflow=workflow,
-                        run_id=run_id,
-                        workspace_id=workspace_id,
-                        project_id=project_id,
-                        credential_resolver=credential_resolver,
-                        cancel_registry=cancel_registry,
-                        hooks=hooks,
-                        deadline=deadline,
-                    )
-                    current.append_message(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": json.dumps(result_payload),
-                        }
-                    )
-                    continue
+            msg = "Agent cluster terminated without producing a final response"
+            raise AgentRuntimeError(msg)
+        finally:
+            for owned in owned_providers.values():
+                await owned.aclose()
 
-                if toolbox.is_board_tool(tc.name):
-                    board_result = _handle_board_tool(
-                        tc.name,
-                        tc.arguments,
-                        author_id=str(agent_node.id),
-                        frame=frame,
-                    )
-                    current.append_message(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": json.dumps(board_result),
-                        }
-                    )
-                    continue
+    async def _process_pending_tool_calls(
+        self,
+        *,
+        current: AgentCallFrame,
+        agent_node: WorkflowNode,
+        toolbox: AgentToolbox,
+        frame: AgentClusterFrame,
+        workflow: WorkflowDefinition,
+        state: WorkflowState,
+        scheduler: SchedulerSnapshot,
+        checkpointer: Checkpointer,
+        run_id: UUID,
+        workspace_id: UUID,
+        project_id: UUID,
+        credential_resolver: CredentialResolver | None,
+        cancel_registry: CancelRegistry | None,
+        hooks: WorkflowRunHooks | None,
+        max_payload_bytes: int,
+        max_node_executions: int,
+        deadline: datetime | None,
+        checkpoint_state: Callable[..., Awaitable[None]],
+    ) -> bool:
+        """Process queued tool calls on ``current`` until drained or delegated.
 
-                rel_tool = toolbox.get_relation_tool(tc.name)
-                if rel_tool is not None:
-                    if rel_tool.relation.kind == "handoff":
-                        frame.pop_frame()
-                        frame.push_frame(
-                            _build_agent_call_frame(
-                                agent_node=rel_tool.target_agent,
-                                user_prompt=json.dumps(tc.arguments),
-                                max_turns=rel_tool.relation.max_turns,
-                                relation_kind="handoff",
-                            )
+        Returns True if control switched to another agent frame.
+        """
+        while current.has_pending_tool_calls:
+            tc = current.pop_pending_tool_call()
+            step_id = frame.next_step_seq()
+
+            node_tool = toolbox.get_node_tool(tc.name)
+            if node_tool is not None:
+                if node_tool.require_approval:
+                    approval_key = f"{frame.entry_node_id}:{tc.id}"
+                    approvals = state.runtime.get(_APPROVALS_KEY)
+                    decision = (
+                        approvals.get(approval_key)
+                        if isinstance(approvals, dict)
+                        else None
+                    )
+                    if decision is None:
+                        # Put the tool call back at the front so resume re-executes it
+                        current.requeue_front_tool_call(tc)
+                        _save_cluster_frame(state, frame)
+                        await checkpoint_state(
+                            checkpointer=checkpointer,
+                            run_id=run_id,
+                            state=state,
+                            scheduler=scheduler,
+                            max_payload_bytes=max_payload_bytes,
                         )
-                        break
-
-                    frame.push_frame(
-                        _build_agent_call_frame(
-                            agent_node=rel_tool.target_agent,
-                            user_prompt=_format_relation_prompt(tc.arguments, rel_tool),
-                            max_turns=rel_tool.relation.max_turns,
-                            caller_agent_id=str(agent_node.id),
-                            caller_tool_call_id=tc.id,
-                            relation_kind=rel_tool.relation.kind,
+                        raise WorkflowInterrupt(
+                            interrupt_id=uuid4(),
+                            waiting_reason="HUMAN",
+                            node_id=UUID(frame.entry_node_id),
+                            approval_id=None,
+                            node_type="ai.agent@1",
+                            approval_request={
+                                "tool_name": node_tool.tool_name,
+                                "node_type": node_tool.target_node.type,
+                                "inputs": node_tool.merge_inputs(tc.arguments),
+                                "approval_key": approval_key,
+                            },
                         )
-                    )
-                    break
+                    if decision != "approved":
+                        current.append_message(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc.id,
+                                "content": json.dumps(
+                                    {"error": f"Tool {node_tool.tool_name} rejected by approver"}
+                                ),
+                            }
+                        )
+                        continue
 
+                result_payload = await self._invoke_node_tool(
+                    binding=node_tool,
+                    args=tc.arguments,
+                    frame=frame,
+                    step_id=step_id,
+                    workflow=workflow,
+                    scheduler=scheduler,
+                    max_node_executions=max_node_executions,
+                    run_id=run_id,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    credential_resolver=credential_resolver,
+                    cancel_registry=cancel_registry,
+                    hooks=hooks,
+                    deadline=deadline,
+                )
                 current.append_message(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
-                        "content": json.dumps({"error": f"Unknown tool: {tc.name}"}),
+                        "content": json.dumps(result_payload),
                     }
                 )
+                continue
 
-            _save_cluster_frame(state, frame)
-            await checkpoint_state(
-                checkpointer=checkpointer,
-                run_id=run_id,
-                state=state,
-                scheduler=scheduler,
-                max_payload_bytes=max_payload_bytes,
+            if toolbox.is_board_tool(tc.name):
+                board_result = _handle_board_tool(
+                    tc.name,
+                    tc.arguments,
+                    author_id=str(agent_node.id),
+                    frame=frame,
+                )
+                current.append_message(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(board_result),
+                    }
+                )
+                continue
+
+            rel_tool = toolbox.get_relation_tool(tc.name)
+            if rel_tool is not None:
+                if rel_tool.relation.kind == "handoff":
+                    prev = frame.pop_frame()
+                    frame.push_frame(
+                        _build_agent_call_frame(
+                            agent_node=rel_tool.target_agent,
+                            user_prompt=json.dumps(tc.arguments),
+                            max_turns=rel_tool.relation.max_turns,
+                            caller_agent_id=prev.caller_agent_id,
+                            caller_tool_call_id=prev.caller_tool_call_id,
+                            relation_kind="handoff",
+                        )
+                    )
+                    return True
+
+                prompt = _format_relation_prompt(
+                    tc.arguments,
+                    rel_tool,
+                    shared_board=frame.shared_board
+                    if rel_tool.relation.kind == "coordinate"
+                    else None,
+                )
+                frame.push_frame(
+                    _build_agent_call_frame(
+                        agent_node=rel_tool.target_agent,
+                        user_prompt=prompt,
+                        max_turns=rel_tool.relation.max_turns,
+                        caller_agent_id=str(agent_node.id),
+                        caller_tool_call_id=tc.id,
+                        relation_kind=rel_tool.relation.kind,
+                    )
+                )
+                return True
+
+            current.append_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps({"error": f"Unknown tool: {tc.name}"}),
+                }
             )
-
-        msg = "Agent cluster terminated without producing a final response"
-        raise AgentRuntimeError(msg)
+        return False
 
     async def _resolve_provider(
         self,
@@ -753,6 +941,7 @@ class AgentRuntime:
         run_id: UUID,
         workflow_version_id: UUID | None,
         credential_resolver: CredentialResolver | None,
+        owned_providers: dict[tuple[str, str], OpenAICompatibleChatProvider],
     ) -> ChatProvider:
         if credential_resolver is not None and agent_node.credential_refs:
             slots = list(agent_node.credential_refs.keys()) or ["provider"]
@@ -765,7 +954,13 @@ class AgentRuntime:
             api_key = resolved.get("provider")
             if api_key:
                 base_url = str(agent_node.config.get("base_url", self._default_base_url))
-                return OpenAICompatibleChatProvider(api_key=api_key, base_url=base_url)
+                cache_key = (api_key, base_url)
+                if cache_key not in owned_providers:
+                    owned_providers[cache_key] = OpenAICompatibleChatProvider(
+                        api_key=api_key,
+                        base_url=base_url,
+                    )
+                return owned_providers[cache_key]
         return self._chat_provider
 
     async def _invoke_node_tool(
@@ -776,6 +971,8 @@ class AgentRuntime:
         frame: AgentClusterFrame,
         step_id: int,
         workflow: WorkflowDefinition,
+        scheduler: SchedulerSnapshot,
+        max_node_executions: int,
         run_id: UUID,
         workspace_id: UUID,
         project_id: UUID,
@@ -784,12 +981,17 @@ class AgentRuntime:
         hooks: WorkflowRunHooks | None,
         deadline: datetime | None,
     ) -> JsonValue:
+        if scheduler.node_executions >= max_node_executions:
+            msg = f"Exceeded max_node_executions ({max_node_executions})"
+            raise AgentRuntimeError(msg)
+
         edge_key = str(binding.edge.id)
         try:
             frame.record_tool_call(edge_key, max_calls=binding.max_calls)
         except AgentRuntimeError as exc:
             return {"error": str(exc)}
 
+        scheduler.node_executions += 1
         merged_inputs = binding.merge_inputs(args)
         node = binding.target_node
 
@@ -844,8 +1046,17 @@ class AgentRuntime:
 
 def _default_tool_name(node_type: str, node_id: UUID) -> str:
     base = _TOOL_NAME_SANITIZE.sub("_", node_type.split("@", 1)[0]).strip("_")
-    suffix = str(node_id).split("-", 1)[0]
+    suffix = node_id.hex[:12]
     return f"{base}_{suffix}"
+
+
+def _unique_tool_name(candidate: str, used: set[str]) -> str:
+    if candidate not in used:
+        return candidate
+    idx = 2
+    while f"{candidate}_{idx}" in used:
+        idx += 1
+    return f"{candidate}_{idx}"
 
 
 def _build_relation_tool_def(
@@ -853,12 +1064,13 @@ def _build_relation_tool_def(
     relation: AgentRelationSpec,
     label: str | None,
 ) -> tuple[str, ToolDefinition]:
-    short_id = str(target.id).split("-", 1)[0]
+    short_id = target.id.hex[:12]
     prefix = {
         "order": "delegate_to",
         "ask": "ask",
         "handoff": "handoff_to",
         "critique": "request_review_from",
+        "coordinate": "coordinate_with",
     }.get(relation.kind, "message")
     name = f"{prefix}_agent_{short_id}"
     desc = label or relation.instructions or f"{relation.kind.title()} connected agent {target.id}"
@@ -937,12 +1149,19 @@ def _build_agent_call_frame(
     )
 
 
-def _format_relation_prompt(args: dict[str, Any], binding: RelationBinding) -> str:
+def _format_relation_prompt(
+    args: dict[str, Any],
+    binding: RelationBinding,
+    *,
+    shared_board: tuple[dict[str, JsonValue], ...] | None = None,
+) -> str:
     msg = str(args.get("message", ""))
     ctx = args.get("context")
     parts = []
     if binding.relation.instructions:
         parts.append(f"Instructions: {binding.relation.instructions}")
+    if shared_board:
+        parts.append(f"Shared Board: {json.dumps(list(shared_board))}")
     parts.append(msg)
     if ctx is not None:
         parts.append(f"Context: {json.dumps(ctx)}")
@@ -957,7 +1176,9 @@ def _load_or_init_cluster_frame(
     raw_frames = state.runtime.get(RuntimeKeys.AGENT_FRAMES)
     entry_id = str(entry_node.id)
     if isinstance(raw_frames, dict) and isinstance(raw_frames.get(entry_id), dict):
-        return AgentClusterFrame.from_json(raw_frames[entry_id])
+        loaded = AgentClusterFrame.from_json(raw_frames[entry_id])
+        if not loaded.completed and loaded.has_active_frames:
+            return loaded
 
     goal = entry_inputs.get("goal", entry_inputs)
     goal_text = goal if isinstance(goal, str) else json.dumps(goal)
@@ -980,23 +1201,36 @@ def _save_cluster_frame(state: WorkflowState, frame: AgentClusterFrame) -> None:
     frames[frame.entry_node_id] = frame.to_json()
 
 
+def _tool_call_to_dict(tc: ToolCall) -> dict[str, JsonValue]:
+    payload: dict[str, JsonValue] = {
+        "id": tc.id,
+        "name": tc.name,
+        "arguments": deepcopy(tc.arguments),
+    }
+    if tc.extra_content is not None:
+        payload["extra_content"] = deepcopy(tc.extra_content)
+    return payload
+
+
+def _dict_to_tool_call(raw: dict[str, JsonValue]) -> ToolCall:
+    raw_args = raw.get("arguments")
+    args_dict: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
+    raw_extra = raw.get("extra_content")
+    return ToolCall(
+        id=str(raw.get("id", "")),
+        name=str(raw.get("name", "")),
+        arguments=args_dict,
+        extra_content=dict(raw_extra) if isinstance(raw_extra, dict) else None,
+    )
+
+
 def _dict_to_chat_message(raw: dict[str, JsonValue]) -> ChatMessage:
     raw_tcs = raw.get("tool_calls")
     parsed_tcs: list[ToolCall] = []
     if isinstance(raw_tcs, list):
         for tc in raw_tcs:
             if isinstance(tc, dict):
-                raw_args = tc.get("arguments")
-                args_dict: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
-                raw_extra = tc.get("extra_content")
-                parsed_tcs.append(
-                    ToolCall(
-                        id=str(tc.get("id", "")),
-                        name=str(tc.get("name", "")),
-                        arguments=args_dict,
-                        extra_content=dict(raw_extra) if isinstance(raw_extra, dict) else None,
-                    )
-                )
+                parsed_tcs.append(_dict_to_tool_call(tc))
     return ChatMessage(
         role=str(raw.get("role", "user")),
         content=str(raw.get("content", "")),

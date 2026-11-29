@@ -100,9 +100,7 @@ class AgentRelationSpec(BaseModel):
     bidirectional: bool = False
     max_turns: int = 10
     instructions: str | None = None
-    response_mode: Literal["sync_tool_return", "async_message", "control_transfer"] = (
-        "sync_tool_return"
-    )
+    response_mode: Literal["sync_tool_return"] = "sync_tool_return"
 
 
 class WorkflowEdge(BaseModel):

@@ -170,6 +170,7 @@ FOREACH_BODY_FORBIDDEN_TYPES = frozenset(
         "human.review@1",
         "control.for-each@1",
         "control.loop@1",
+        "ai.agent@1",
         "research.deep-research@1",
         "action.cleanup-plan@1",
         "action.cleanup-execute@1",
@@ -288,6 +289,23 @@ def _validate_edge_refs(
                         edge_id=edge_id,
                     )
                 )
+            target_node = nodes_by_id.get(target_id)
+            if target_node is not None:
+                target_manifest = catalog.get(target_node.type)
+                if target_manifest is not None and (
+                    target_manifest.is_durable_task()
+                    or target_node.type in FOREACH_BODY_FORBIDDEN_TYPES
+                    or target_node.type in {"control.collect@1", "data.input@1", "data.output@1"}
+                ):
+                    errors.append(
+                        SemanticError(
+                            code="TOOL_TARGET_UNSUPPORTED",
+                            message=(
+                                f"Node type {target_node.type} cannot be attached as an agent tool"
+                            ),
+                            edge_id=edge_id,
+                        )
+                    )
             continue
         if edge.edge_type == "agent_relation":
             target_node = nodes_by_id.get(target_id)

@@ -17,8 +17,8 @@ from ai_workflow.contracts.workflow.definition import (
     workflow_from_dict,
 )
 from ai_workflow.nodes.base import TransientNodeError
-from ai_workflow.runtime.cancel import CancelRegistry
 from ai_workflow.providers.chat import FakeChatProvider
+from ai_workflow.runtime.cancel import CancelRegistry
 from ai_workflow.runtime.control.agent import AgentRuntime
 from ai_workflow.runtime.control.foreach import ForEachControlError, ForEachRuntime
 from ai_workflow.runtime.engine.dispatch import (
@@ -562,6 +562,7 @@ async def _execute_loop(
                     cancel_registry=cancel_registry,
                     hooks=hooks,
                     max_payload_bytes=max_payload_bytes,
+                    max_node_executions=max_node_executions,
                     deadline=deadline,
                     checkpoint_state=_checkpoint_state,
                 )
@@ -901,6 +902,7 @@ async def continue_workflow_from_checkpoint(
     credential_resolver: CredentialResolver | None = None,
     task_dispatcher: TaskDispatcher | None = None,
     definition_store: DefinitionStore | None = None,
+    agent_runtime: AgentRuntime | None = None,
 ) -> WorkflowRunOutcome:
     """Continue a crashed or redelivered run from its last checkpoint.
 
@@ -936,6 +938,12 @@ async def continue_workflow_from_checkpoint(
     if scheduler is None:
         msg = f"Checkpoint for run_id={run_id} has no scheduler state"
         raise WorkflowRunError(msg)
+
+    raw_agent_frames = state.runtime.get(RuntimeKeys.AGENT_FRAMES)
+    if isinstance(raw_agent_frames, dict):
+        for entry_id, frame_raw in raw_agent_frames.items():
+            if isinstance(frame_raw, dict) and not frame_raw.get("completed", False):
+                scheduler.enqueue_if_absent(str(entry_id))
 
     manual_pause = state.runtime.get(_MANUAL_PAUSE_KEY)
     if isinstance(manual_pause, dict):
@@ -1031,6 +1039,7 @@ async def resume_workflow(
     credential_resolver: CredentialResolver | None = None,
     task_dispatcher: TaskDispatcher | None = None,
     definition_store: DefinitionStore | None = None,
+    agent_runtime: AgentRuntime | None = None,
 ) -> WorkflowRunOutcome:
     """Apply an external decision to a waiting interrupt and continue execution.
 
@@ -1074,13 +1083,61 @@ async def resume_workflow(
     node_type = str(interrupt.get("node_type", ""))
 
     if waiting_reason == "HUMAN":
-        if approval_id is None or str(interrupt.get("approval_id")) != str(approval_id):
+        if node_type != "ai.agent@1" and (
+            approval_id is None or str(interrupt.get("approval_id")) != str(approval_id)
+        ):
             msg = "approval_id does not match waiting interrupt"
             raise ResumeValidationError(msg)
         if task_id is not None:
             msg = "task_id must be null for HUMAN resume"
             raise ResumeValidationError(msg)
         decision_obj = _validate_human_decision(decision)
+        if node_type == "ai.agent@1":
+            approved = decision_obj.get("decision")
+            if approved not in ("approved", "rejected"):
+                msg = (
+                    "Agent tool approval resume requires decision.decision "
+                    "of approved or rejected"
+                )
+                raise ResumeValidationError(msg)
+            req = interrupt.get("approval_request") or {}
+            approval_key = req.get("approval_key") if isinstance(req, dict) else None
+            if isinstance(approval_key, str) and approval_key:
+                approvals = state.runtime.setdefault("_agent_tool_approvals", {})
+                if isinstance(approvals, dict):
+                    approvals[approval_key] = approved
+            scheduler = load_scheduler(state)
+            if scheduler is None:
+                msg = "Waiting checkpoint has no scheduler state"
+                raise ResumeValidationError(msg)
+            clear_interrupt(state)
+            scheduler.enqueue_if_absent(node_id)
+            ir = get_workflow_ir(workflow)
+            return await _execute_loop(
+                workflow=workflow,
+                registry=registry,
+                run_id=run_id,
+                state=state,
+                scheduler=scheduler,
+                checkpointer=checkpointer,
+                hooks=hooks,
+                outgoing=ir.outgoing,
+                nodes_by_id=ir.nodes_by_id,
+                max_node_executions=min(
+                    workflow.execution_policy.max_node_executions,
+                    max_node_executions_cap,
+                ),
+                max_payload_bytes=max_payload_bytes,
+                cancel_registry=cancel_registry,
+                pause_registry=pause_registry,
+                credential_resolver=credential_resolver,
+                task_dispatcher=task_dispatcher,
+                agent_runtime=agent_runtime,
+                max_parallel_nodes=min(
+                    workflow.execution_policy.max_parallel_nodes,
+                    max_parallel_nodes_cap,
+                ),
+            )
         outputs = _apply_human_resume_outputs(node_type, decision_obj)
     else:
         if task_id is None or str(interrupt.get("task_id")) != str(task_id):
@@ -1132,6 +1189,7 @@ async def resume_workflow(
         pause_registry=pause_registry,
         credential_resolver=credential_resolver,
         task_dispatcher=task_dispatcher,
+        agent_runtime=agent_runtime,
         max_parallel_nodes=min(
             workflow.execution_policy.max_parallel_nodes,
             max_parallel_nodes_cap,
@@ -1151,7 +1209,7 @@ class WorkflowEngine:
         node_invoker: NodeInvoker | None = None,
         ir_cache: WorkflowIRCache | None = None,
         foreach_runtime: ForEachRuntime | None = None,
-    agent_runtime: AgentRuntime | None = None,
+        agent_runtime: AgentRuntime | None = None,
         task_dispatcher: TaskDispatcher | None = None,
         cancel_registry: CancelRegistry | None = None,
         definition_store: DefinitionStore | None = None,
@@ -1163,6 +1221,7 @@ class WorkflowEngine:
         self._node_invoker = node_invoker or RetryingNodeInvoker()
         self._ir_cache = ir_cache
         self._foreach = foreach_runtime or ForEachRuntime(node_invoker=self._node_invoker)
+        self._agent_runtime = agent_runtime
         self._task_dispatcher = task_dispatcher
         self._cancel_registry = cancel_registry
         self._definition_store = definition_store
@@ -1185,6 +1244,7 @@ class WorkflowEngine:
             node_invoker=kwargs.pop("node_invoker", self._node_invoker),
             semantic=kwargs.pop("semantic", self._semantic),
             foreach_runtime=kwargs.pop("foreach_runtime", self._foreach),
+            agent_runtime=kwargs.pop("agent_runtime", self._agent_runtime),
             ir_cache=kwargs.pop("ir_cache", self._ir_cache),
             **kwargs,
         )
