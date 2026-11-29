@@ -17,3 +17,4 @@ class RuntimeKeys:
     DEADLINE = "_deadline"
     MAX_FAN_OUT_ITEMS = "_max_fan_out_items"
     FOREACH_ITEM = "_foreach_item"
+    AGENT_FRAMES = "_agent_frames"

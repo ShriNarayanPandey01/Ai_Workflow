@@ -15,16 +15,28 @@ class WorkflowIR:
     workflow: WorkflowDefinition
     nodes_by_id: dict[str, WorkflowNode]
     outgoing: dict[str, dict[str, list[WorkflowEdge]]]
+    tool_edges: dict[str, list[WorkflowEdge]]
+    agent_relations: list[WorkflowEdge]
 
 
 def _outgoing_by_port(workflow: WorkflowDefinition) -> dict[str, dict[str, list[WorkflowEdge]]]:
     outgoing: dict[str, dict[str, list[WorkflowEdge]]] = defaultdict(lambda: defaultdict(list))
-    for edge in workflow.edges:
+    for edge in workflow.data_edges():
+        if edge.source_port is None:
+            continue
         outgoing[str(edge.source_node_id)][edge.source_port].append(edge)
     result: dict[str, dict[str, list[WorkflowEdge]]] = {
         str(node.id): dict(outgoing.get(str(node.id), {})) for node in workflow.nodes
     }
     return result
+
+
+def _tool_edges_by_agent(workflow: WorkflowDefinition) -> dict[str, list[WorkflowEdge]]:
+    grouped: dict[str, list[WorkflowEdge]] = defaultdict(list)
+    for edge in workflow.edges:
+        if edge.edge_type == "tool":
+            grouped[str(edge.source_node_id)].append(edge)
+    return dict(grouped)
 
 
 class WorkflowIRCache:
@@ -44,6 +56,8 @@ class WorkflowIRCache:
             workflow=workflow,
             nodes_by_id=workflow.node_by_id(),
             outgoing=_outgoing_by_port(workflow),
+            tool_edges=_tool_edges_by_agent(workflow),
+            agent_relations=workflow.agent_relation_edges(),
         )
         self._entries[digest] = ir
         return ir

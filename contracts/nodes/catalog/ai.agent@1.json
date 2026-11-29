@@ -1,0 +1,68 @@
+{
+  "type": "ai.agent@1",
+  "display_name": "AI Agent",
+  "description": "Autonomous agent node that reasons over a goal, invokes attached tool nodes repeatedly, and coordinates with connected agents.",
+  "category": "ai",
+  "execution_owner": "execution-engine",
+  "inputs": [
+    {
+      "name": "goal",
+      "direction": "input",
+      "required": false,
+      "cardinality": "optional",
+      "schema": { "type": "object" },
+      "description": "Task or goal input passed to the agent."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "response",
+      "direction": "output",
+      "required": true,
+      "cardinality": "single",
+      "schema": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "turns": { "type": "integer" },
+          "provider_calls": { "type": "integer" }
+        }
+      }
+    }
+  ],
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["model"],
+    "properties": {
+      "model": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "system_prompt": { "type": "string", "maxLength": 16384 },
+      "max_turns": { "type": "integer", "minimum": 1, "maximum": 100 },
+      "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+      "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 65536 },
+      "base_url": { "type": "string", "maxLength": 512 }
+    }
+  },
+  "credential_slots": [
+    {
+      "name": "provider",
+      "credential_type": "llm_api_key",
+      "required": false
+    }
+  ],
+  "resource_slots": [],
+  "capabilities": {
+    "retryable": true,
+    "cancellable": true,
+    "side_effecting": true,
+    "execution_mode": "inline",
+    "emits_progress": false,
+    "resumable": false
+  },
+  "ui": {
+    "icon": "bot",
+    "color_token": "ai",
+    "inspector": "agent"
+  }
+}

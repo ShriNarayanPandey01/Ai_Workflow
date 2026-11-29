@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.0",
+  "workflow_id": "99999999-9999-4999-8999-999999999901",
+  "workflow_version_id": "99999999-9999-4999-8999-999999999902",
+  "name": "Multi-Agent Research System",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["topic"],
+    "properties": {
+      "topic": { "type": "string" }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": true
+  },
+  "nodes": [
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000001",
+      "type": "data.input@1",
+      "position": { "x": 80, "y": 200 },
+      "config": {}
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000002",
+      "type": "ai.agent@1",
+      "position": { "x": 360, "y": 200 },
+      "config": {
+        "model": "atria-asi/atria-dawn",
+        "max_turns": 10,
+        "temperature": 0.2,
+        "system_prompt": "You are the Research Orchestrator Agent. Given a research topic:\n1. Delegate targeted fact-gathering to your Researcher agent using the delegate tool.\n2. Once you have gathered findings, ask your Critic agent to review the draft for accuracy and missing angles.\n3. Synthesize a concise, well-structured final research brief (with key facts and takeaways) and return it as your final response."
+      }
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000003",
+      "type": "ai.agent@1",
+      "position": { "x": 360, "y": 440 },
+      "config": {
+        "model": "atria-asi/atria-dawn",
+        "max_turns": 8,
+        "temperature": 0.1,
+        "system_prompt": "You are the Web Researcher Agent. Use the wikipedia_summary tool to look up relevant Wikipedia pages (you may call it multiple times for different concepts). Return concise, factual findings with article titles."
+      }
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000004",
+      "type": "ai.agent@1",
+      "position": { "x": 640, "y": 440 },
+      "config": {
+        "model": "atria-asi/atria-dawn",
+        "max_turns": 4,
+        "temperature": 0.1,
+        "system_prompt": "You are the Research Critic Agent. Review the draft research findings for clarity, completeness, and potential gaps. Provide brief, actionable critique."
+      }
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000005",
+      "type": "action.http-request@1",
+      "position": { "x": 360, "y": 680 },
+      "config": {
+        "method": "GET",
+        "url_template": "https://en.wikipedia.org/api/rest_v1/page/summary/{{title}}",
+        "timeout_seconds": 15,
+        "max_response_bytes": 1048576,
+        "max_redirects": 3
+      }
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000006",
+      "type": "data.output@1",
+      "position": { "x": 700, "y": 200 },
+      "config": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-100000000001",
+      "edge_type": "data",
+      "source_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000001",
+      "source_port": "value",
+      "target_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000002",
+      "target_port": "goal"
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-100000000002",
+      "edge_type": "agent_relation",
+      "source_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000002",
+      "source_port": "agents",
+      "target_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000003",
+      "target_port": "parent",
+      "label": "Delegate fact-gathering to Web Researcher",
+      "relation": {
+        "kind": "order",
+        "max_turns": 8,
+        "instructions": "Gather factual background from Wikipedia on the requested subtopics.",
+        "response_mode": "sync_tool_return"
+      }
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-100000000003",
+      "edge_type": "agent_relation",
+      "source_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000002",
+      "source_port": "agents",
+      "target_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000004",
+      "target_port": "parent",
+      "label": "Request quality review from Research Critic",
+      "relation": {
+        "kind": "critique",
+        "max_turns": 3,
+        "instructions": "Critique the draft findings for gaps or unclear claims.",
+        "response_mode": "sync_tool_return"
+      }
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-100000000004",
+      "edge_type": "tool",
+      "source_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000003",
+      "source_port": "tools",
+      "target_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000005",
+      "target_port": "tool",
+      "tool_spec": {
+        "tool_name": "wikipedia_summary",
+        "description_override": "Fetch a Wikipedia article summary. Pass url_variables: {\"title\": \"Article_Title\"} using underscores for spaces.",
+        "max_calls": 6,
+        "fixed_inputs": {
+          "headers": {
+            "User-Agent": "AIWorkflowResearchAgent/1.0 (https://example.org)"
+          }
+        }
+      }
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-100000000005",
+      "edge_type": "data",
+      "source_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000002",
+      "source_port": "response",
+      "target_node_id": "aaaaaaaa-aaaa-4aaa-8aaa-100000000006",
+      "target_port": "value"
+    }
+  ],
+  "execution_policy": {
+    "timeout_seconds": 180,
+    "max_node_executions": 50,
+    "max_parallel_nodes": 4,
+    "max_fan_out_items": 10,
+    "max_task_seconds": 180,
+    "max_provider_calls": 25,
+    "max_artifact_bytes": 1048576,
+    "default_retry": {
+      "max_attempts": 2,
+      "initial_backoff_ms": 200,
+      "max_backoff_ms": 2000,
+      "multiplier": 2.0,
+      "jitter": true
+    }
+  }
+}

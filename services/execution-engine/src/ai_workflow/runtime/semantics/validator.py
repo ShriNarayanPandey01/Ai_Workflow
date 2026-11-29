@@ -185,7 +185,8 @@ def _validate_foreach_bodies(definition: WorkflowDefinition) -> list[SemanticErr
     nodes_by_id = definition.node_by_id()
     outgoing: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
     for edge in definition.edges:
-        outgoing[str(edge.source_node_id)][edge.source_port].append(edge)
+        if edge.source_port is not None:
+            outgoing[str(edge.source_node_id)][edge.source_port].append(edge)
 
     collect_ids = {
         str(node.id) for node in definition.nodes if node.type == "control.collect@1"
@@ -276,6 +277,44 @@ def _validate_edge_refs(
 
         if source_node is None:
             continue
+        if edge.edge_type == "tool":
+            if _base_node_type(source_node.type) != "ai.agent":
+                errors.append(
+                    SemanticError(
+                        code="EDGE_INVALID_SOURCE",
+                        message=(
+                            f"Tool edge source must be an ai.agent node, got {source_node.type}"
+                        ),
+                        edge_id=edge_id,
+                    )
+                )
+            continue
+        if edge.edge_type == "agent_relation":
+            target_node = nodes_by_id.get(target_id)
+            if _base_node_type(source_node.type) != "ai.agent":
+                errors.append(
+                    SemanticError(
+                        code="EDGE_INVALID_SOURCE",
+                        message=(
+                            "Agent relation edge source must be an ai.agent node, "
+                            f"got {source_node.type}"
+                        ),
+                        edge_id=edge_id,
+                    )
+                )
+            if target_node is not None and _base_node_type(target_node.type) != "ai.agent":
+                errors.append(
+                    SemanticError(
+                        code="EDGE_INVALID_TARGET",
+                        message=(
+                            "Agent relation edge target must be an ai.agent node, "
+                            f"got {target_node.type}"
+                        ),
+                        edge_id=edge_id,
+                    )
+                )
+            continue
+
         manifest = catalog.get(source_node.type)
         if manifest is None:
             # An unknown/unsupported source node type is already reported by
@@ -314,6 +353,8 @@ def _validate_bindings(
     ancestors = _ancestor_map(definition)
     errors: list[SemanticError] = []
     runtime_collect_ids = _foreach_collect_node_ids(definition)
+    tool_bound_ids = definition.tool_bound_node_ids()
+    data_edges = definition.data_edges()
 
     for node in definition.nodes:
         manifest = catalog.get(node.type)
@@ -321,7 +362,10 @@ def _validate_bindings(
             continue
 
         node_id = str(node.id)
-        incoming = definition.incoming_edges(node.id)
+        if node_id in tool_bound_ids:
+            # Tool-bound nodes receive their inputs dynamically from an agent at runtime.
+            continue
+        incoming = definition.incoming_data_edges(node.id)
         effective = bindings_for_node(node, incoming)
 
         if node.input_bindings is None:
@@ -440,7 +484,7 @@ def _validate_bindings(
             if binding.origin == "user" and not edge_connects(
                 binding,
                 target_node_id=node_id,
-                edges=definition.edges,
+                edges=data_edges,
             ):
                 errors.append(
                     SemanticError(
@@ -519,7 +563,7 @@ def _validate_bindings(
 def _ancestor_map(definition: WorkflowDefinition) -> dict[str, set[str]]:
     """Map each node id to the set of structural ancestor node ids."""
     reverse: dict[str, list[str]] = {str(node.id): [] for node in definition.nodes}
-    for edge in definition.edges:
+    for edge in definition.data_edges():
         target = str(edge.target_node_id)
         if target not in reverse:
             # Dangling edge target — reported as NODE_REF_MISSING by
@@ -598,10 +642,12 @@ def _validate_cycles(definition: WorkflowDefinition) -> list[SemanticError]:
     adjacency: dict[str, list[tuple[str, str, str]]] = {node_id: [] for node_id in nodes_by_id}
     # adjacency[source] = list of (target, source_port, edge_id)
 
-    for edge in definition.edges:
+    for edge in definition.data_edges():
         source = str(edge.source_node_id)
         target = str(edge.target_node_id)
         if source not in nodes_by_id or target not in nodes_by_id:
+            continue
+        if edge.source_port is None:
             continue
         adjacency[source].append((target, edge.source_port, str(edge.id)))
 

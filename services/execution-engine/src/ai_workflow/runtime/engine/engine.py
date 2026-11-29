@@ -18,6 +18,8 @@ from ai_workflow.contracts.workflow.definition import (
 )
 from ai_workflow.nodes.base import TransientNodeError
 from ai_workflow.runtime.cancel import CancelRegistry
+from ai_workflow.providers.chat import FakeChatProvider
+from ai_workflow.runtime.control.agent import AgentRuntime
 from ai_workflow.runtime.control.foreach import ForEachControlError, ForEachRuntime
 from ai_workflow.runtime.engine.dispatch import (
     CollectInjectHandler,
@@ -189,7 +191,8 @@ def _is_ready(
         return True
     by_port: dict[str, list[WorkflowEdge]] = defaultdict(list)
     for edge in incoming:
-        by_port[edge.target_port].append(edge)
+        if edge.target_port is not None:
+            by_port[edge.target_port].append(edge)
     for edges in by_port.values():
         if not any(
             (str(edge.source_node_id), edge.source_port) in produced for edge in edges
@@ -291,7 +294,7 @@ def _enqueue_if_ready(
         state is None or not state.collect_is_ready(node.type, node_id)
     ):
         return
-    incoming = workflow.incoming_edges(node.id)
+    incoming = workflow.incoming_data_edges(node.id)
     if _is_ready(node, incoming, scheduler.produced):
         scheduler.enqueue_if_absent(node_id)
 
@@ -342,6 +345,7 @@ async def _execute_loop(
     node_invoker: NodeInvoker | None = None,
     semantic: SemanticValidator | None = None,
     foreach_runtime: ForEachRuntime | None = None,
+    agent_runtime: AgentRuntime | None = None,
 ) -> WorkflowRunOutcome:
     """Run the workflow graph until a terminal outcome is reached.
 
@@ -408,6 +412,7 @@ async def _execute_loop(
     invoker = node_invoker or RetryingNodeInvoker()
     validator = semantic or CatalogSemanticValidator(contracts_root=DEFAULT_CONTRACTS_ROOT)
     foreach = foreach_runtime or ForEachRuntime(node_invoker=invoker)
+    agents = agent_runtime or AgentRuntime(chat_provider=FakeChatProvider(), node_invoker=invoker)
     collect_handler = CollectInjectHandler()
     durable_handler = DurableTaskHandler()
     inline_handler = InlineNodeHandler(invoker, validator)
@@ -478,7 +483,7 @@ async def _execute_loop(
         if deadline is not None and datetime.now(UTC) >= deadline:
             raise WorkflowRunTimedOut("Run exceeded timeout_seconds")
 
-        bindings = bindings_for_node(node, workflow.incoming_edges(node.id))
+        bindings = bindings_for_node(node, workflow.incoming_data_edges(node.id))
         inputs = resolve_available_inputs(
             bindings,
             state.node_outputs,
@@ -541,13 +546,34 @@ async def _execute_loop(
         )
 
         try:
-            result, context = await inline_handler.invoke(
-                registration=registration,
-                node=node,
-                inputs=inputs,
-                retry=retry_policy,
-                context_factory=context_factory,
-            )
+            if node.type == "ai.agent@1":
+                result = await agents.run_cluster(
+                    entry_node=node,
+                    entry_inputs=inputs,
+                    workflow=workflow,
+                    registry=registry,
+                    state=state,
+                    scheduler=scheduler,
+                    checkpointer=checkpointer,
+                    run_id=run_id,
+                    workspace_id=resolved_workspace_id,
+                    project_id=resolved_project_id,
+                    credential_resolver=credential_resolver,
+                    cancel_registry=cancel_registry,
+                    hooks=hooks,
+                    max_payload_bytes=max_payload_bytes,
+                    deadline=deadline,
+                    checkpoint_state=_checkpoint_state,
+                )
+                context = context_factory(1)
+            else:
+                result, context = await inline_handler.invoke(
+                    registration=registration,
+                    node=node,
+                    inputs=inputs,
+                    retry=retry_policy,
+                    context_factory=context_factory,
+                )
         except WorkflowInterrupt as interrupt:
             save_interrupt(
                 state,
@@ -717,7 +743,10 @@ def _init_scheduler(
     if produced is not None:
         scheduler.produced = set(produced)
 
+    tool_bound_ids = workflow.tool_bound_node_ids()
     for node_id in nodes_by_id:
+        if node_id in tool_bound_ids:
+            continue
         _enqueue_if_ready(
             node_id,
             workflow=workflow,
@@ -753,6 +782,7 @@ async def run_workflow(
     node_invoker: NodeInvoker | None = None,
     semantic: SemanticValidator | None = None,
     foreach_runtime: ForEachRuntime | None = None,
+    agent_runtime: AgentRuntime | None = None,
     ir_cache: WorkflowIRCache | None = None,
 ) -> WorkflowRunOutcome:
     """Start a fresh workflow run from the given input.
@@ -849,6 +879,7 @@ async def run_workflow(
         node_invoker=node_invoker,
         semantic=validator,
         foreach_runtime=foreach_runtime,
+        agent_runtime=agent_runtime,
     )
 
 
@@ -1120,6 +1151,7 @@ class WorkflowEngine:
         node_invoker: NodeInvoker | None = None,
         ir_cache: WorkflowIRCache | None = None,
         foreach_runtime: ForEachRuntime | None = None,
+    agent_runtime: AgentRuntime | None = None,
         task_dispatcher: TaskDispatcher | None = None,
         cancel_registry: CancelRegistry | None = None,
         definition_store: DefinitionStore | None = None,

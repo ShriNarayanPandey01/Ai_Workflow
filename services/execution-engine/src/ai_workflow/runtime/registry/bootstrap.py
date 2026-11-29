@@ -6,6 +6,7 @@ import asyncpg
 
 from ai_workflow.config.settings import Settings
 from ai_workflow.nodes.action.http_request import HttpRequestNodeExecutor
+from ai_workflow.nodes.ai.agent import AgentNodeExecutor
 from ai_workflow.nodes.ai.chat_model import ChatModelNodeExecutor
 from ai_workflow.nodes.ai.prompt_template import PromptTemplateNodeExecutor
 from ai_workflow.nodes.base import UnimplementedNodeExecutor
@@ -142,6 +143,7 @@ def build_runner_registry(
         ),
         node_type="ai.chat-model@1",
     )
+    registry.register_node(lambda: AgentNodeExecutor(), node_type="ai.agent@1")
     registry.register_node(lambda: HumanApprovalNodeExecutor(), node_type="human.approval@1")
     registry.register_node(lambda: HumanReviewNodeExecutor(), node_type="human.review@1")
     registry.register_node(

@@ -6,7 +6,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 
@@ -79,16 +79,57 @@ class WorkflowNode(BaseModel):
     input_bindings: list[InputBinding] | None = None
 
 
+EdgeType = Literal["data", "tool", "agent_relation"]
+AgentRelationKind = Literal["order", "ask", "coordinate", "handoff", "critique"]
+
+
+class ToolEdgeSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str | None = None
+    description_override: str | None = None
+    max_calls: int | None = None
+    require_approval: bool = False
+    fixed_inputs: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class AgentRelationSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: AgentRelationKind
+    bidirectional: bool = False
+    max_turns: int = 10
+    instructions: str | None = None
+    response_mode: Literal["sync_tool_return", "async_message", "control_transfer"] = (
+        "sync_tool_return"
+    )
+
+
 class WorkflowEdge(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
+    edge_type: EdgeType = "data"
     source_node_id: UUID
-    source_port: str
+    source_port: str | None = None
     target_node_id: UUID
-    target_port: str
+    target_port: str | None = None
     label: str | None = None
     condition: dict[str, JsonValue] | None = None
+    tool_spec: ToolEdgeSpec | None = None
+    relation: AgentRelationSpec | None = None
+
+    @model_validator(mode="after")
+    def _validate_edge_invariants(self) -> WorkflowEdge:
+        if self.edge_type == "data":
+            if not self.source_port or not self.target_port:
+                msg = "Data edge requires both source_port and target_port"
+                raise ValueError(msg)
+        elif self.edge_type == "agent_relation":
+            if self.relation is None:
+                msg = "Agent relation edge requires relation metadata"
+                raise ValueError(msg)
+        return self
 
 
 class WorkflowDefinition(BaseModel):
@@ -108,9 +149,41 @@ class WorkflowDefinition(BaseModel):
     def node_by_id(self) -> dict[str, WorkflowNode]:
         return {str(node.id): node for node in self.nodes}
 
+    def data_edges(self) -> list[WorkflowEdge]:
+        return [edge for edge in self.edges if edge.edge_type == "data"]
+
     def incoming_edges(self, node_id: UUID) -> list[WorkflowEdge]:
         node_key = str(node_id)
         return [edge for edge in self.edges if str(edge.target_node_id) == node_key]
+
+    def incoming_data_edges(self, node_id: UUID) -> list[WorkflowEdge]:
+        node_key = str(node_id)
+        return [
+            edge
+            for edge in self.edges
+            if edge.edge_type == "data" and str(edge.target_node_id) == node_key
+        ]
+
+    def tool_edges_for(self, agent_node_id: UUID) -> list[WorkflowEdge]:
+        node_key = str(agent_node_id)
+        return [
+            edge
+            for edge in self.edges
+            if edge.edge_type == "tool" and str(edge.source_node_id) == node_key
+        ]
+
+    def agent_relation_edges(self) -> list[WorkflowEdge]:
+        return [edge for edge in self.edges if edge.edge_type == "agent_relation"]
+
+    def tool_bound_node_ids(self) -> set[str]:
+        """Return node IDs managed by AgentRuntime without incoming data edges."""
+        managed_targets = {
+            str(edge.target_node_id)
+            for edge in self.edges
+            if edge.edge_type in {"tool", "agent_relation"}
+        }
+        data_targets = {str(edge.target_node_id) for edge in self.edges if edge.edge_type == "data"}
+        return managed_targets - data_targets
 
 
 def _definition_schema_path(contracts_root: Path) -> Path:
