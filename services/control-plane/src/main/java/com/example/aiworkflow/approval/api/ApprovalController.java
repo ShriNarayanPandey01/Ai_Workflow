@@ -12,6 +12,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST endpoints for listing pending human-in-the-loop approvals and recording approval decisions.
+ */
 @RestController
 public class ApprovalController {
 
@@ -23,11 +26,26 @@ public class ApprovalController {
         this.currentUser = currentUser;
     }
 
+    /**
+     * Lists approval requests visible to the authenticated user, optionally filtered by project.
+     *
+     * @param projectId optional project ID to scope the returned approvals
+     * @return list of approval requests
+     */
     @GetMapping("/api/v1/approvals")
     public List<ApprovalDtos.ApprovalResponse> list(@RequestParam(required = false) UUID projectId) {
         return approvals.list(currentUser.requireUserId(), projectId);
     }
 
+    /**
+     * Submits an approve or reject decision for a paused execution approval gate and notifies the execution plane.
+     *
+     * @param projectId unique identifier of the project
+     * @param runId unique identifier of the execution run awaiting approval
+     * @param approvalId unique identifier of the approval request
+     * @param request decision payload (approved/rejected and optional comment)
+     * @return updated approval record
+     */
     @PostMapping("/api/v1/projects/{projectId}/executions/{runId}/approvals/{approvalId}/decision")
     public ApprovalDtos.ApprovalResponse decide(
             @PathVariable UUID projectId,

@@ -49,12 +49,18 @@
     "additionalProperties": false,
     "required": ["model"],
     "properties": {
+      "provider": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
       "model": {
         "type": "string",
         "minLength": 1,
         "maxLength": 128,
-        "default": "deepseek/deepseek-v4-pro"
+        "default": "muse-ember-1.1"
       },
+      "base_url": { "type": "string", "maxLength": 512 },
       "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
       "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 128000 },
       "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600 },
@@ -69,8 +75,8 @@
     {
       "name": "provider",
       "credential_type": "openai_compatible",
-      "required": true,
-      "description": "OpenAI-compatible API credential."
+      "required": false,
+      "description": "Optional OpenAI-compatible API credential override; defaults to the configured provider env key."
     }
   ],
   "resource_slots": [],

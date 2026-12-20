@@ -9,6 +9,8 @@ import type {
   DraftResponse,
   ExecutionDetail,
   ExecutionSummary,
+  ModelCapability,
+  ModelProvider,
   NodeManifest,
   Project,
   TaskDetail,
@@ -58,6 +60,13 @@ export const catalogApi = {
   list: () => apiJson<{ items: NodeManifest[] }>("/api/v1/node-catalog"),
 }
 
+export const modelProviderApi = {
+  list: (capability?: ModelCapability) =>
+    apiJson<{ items: ModelProvider[] }>(
+      capability ? `/api/v1/model-providers?capability=${encodeURIComponent(capability)}` : "/api/v1/model-providers",
+    ),
+}
+
 export const workflowApi = {
   list: (projectId: string) =>
     apiJson<CursorPage<WorkflowSummary>>(`/api/v1/projects/${projectId}/workflows?limit=100`),
@@ -103,6 +112,14 @@ export const executionApi = {
     apiJson<ExecutionDetail>(`/api/v1/projects/${projectId}/executions/${runId}`),
   cancel: (projectId: string, runId: string) =>
     apiJson<ExecutionSummary>(`/api/v1/projects/${projectId}/executions/${runId}/cancel`, {
+      method: "POST",
+    }),
+  pause: (projectId: string, runId: string) =>
+    apiJson<ExecutionSummary>(`/api/v1/projects/${projectId}/executions/${runId}/pause`, {
+      method: "POST",
+    }),
+  unpause: (projectId: string, runId: string) =>
+    apiJson<ExecutionSummary>(`/api/v1/projects/${projectId}/executions/${runId}/unpause`, {
       method: "POST",
     }),
   events: (projectId: string, runId: string, lastEventId?: string) => {

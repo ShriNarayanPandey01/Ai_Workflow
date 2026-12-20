@@ -199,6 +199,8 @@ public class ExecutionService {
         run.setWorkflowVersionId(versionId);
         run.setMode(mode);
         run.setStatus("QUEUED");
+        run.setPauseState("ACTIVE");
+        run.setPauseRevision(0);
         run.setInputJson(effectiveInput.toString());
         run.setDefinitionJson(definition.toString());
         run.setDraftRevision(draftRevision);
@@ -248,11 +250,10 @@ public class ExecutionService {
         projects.requireMember(userId, projectId);
         Cursors.Key key = cursor == null ? null : Cursors.decode(cursor);
         int capped = Math.min(Math.max(limit, 1), 100);
-        List<ExecutionEntity> rows = executions.listPage(
-                projectId,
-                key == null ? null : key.createdAt(),
-                key == null ? null : key.id(),
-                org.springframework.data.domain.PageRequest.of(0, capped + 1));
+        var pageable = org.springframework.data.domain.PageRequest.of(0, capped + 1);
+        List<ExecutionEntity> rows = key == null
+                ? executions.findByProjectIdOrderByCreatedAtDescIdDesc(projectId, pageable)
+                : executions.listPage(projectId, key.createdAt(), key.id(), pageable);
         List<ExecutionEntity> page = rows.size() > capped ? rows.subList(0, capped) : rows;
         String next = rows.size() > capped
                 ? Cursors.encode(page.getLast().getCreatedAt(), page.getLast().getId())
@@ -298,6 +299,78 @@ public class ExecutionService {
                 now);
         outbox.enqueue("execution", run.getId(), "execution.cancel", envelope);
         audit.record(userId, run.getWorkspaceId(), run.getProjectId(), "execution.cancel", "execution", run.getId(), null);
+        return toSummary(run);
+    }
+
+    @Transactional
+    public ExecutionSummary pause(UUID userId, UUID projectId, UUID runId) {
+        ExecutionEntity run = requireRun(userId, projectId, runId);
+        if (ExecutionStateMachine.isTerminal(run.getStatus()) || "CANCELLING".equals(run.getStatus())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "RUN_NOT_PAUSABLE", "Run cannot be paused");
+        }
+        if ("PAUSING".equals(run.getPauseState()) || "PAUSED".equals(run.getPauseState())) {
+            return toSummary(run);
+        }
+        Instant now = clock.instant();
+        UUID pauseId = UUID.randomUUID();
+        int revision = run.getPauseRevision() + 1;
+        run.setPauseId(pauseId);
+        run.setPauseRevision(revision);
+        run.setPauseState("PAUSING");
+        run.setUpdatedAt(now);
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("pause_id", pauseId.toString());
+        payload.put("revision", revision);
+        payload.put("requested_by", userId.toString());
+        JsonNode envelope = envelopes.command(
+                "execution.pause",
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                run.getWorkflowId(),
+                run.getWorkflowVersionId(),
+                run.getId(),
+                run.getId(),
+                null,
+                "pause:" + run.getId() + ":" + revision,
+                payload,
+                now);
+        outbox.enqueue("execution", run.getId(), "execution.pause", envelope);
+        audit.record(userId, run.getWorkspaceId(), run.getProjectId(), "execution.pause", "execution", run.getId(), null);
+        return toSummary(run);
+    }
+
+    @Transactional
+    public ExecutionSummary unpause(UUID userId, UUID projectId, UUID runId) {
+        ExecutionEntity run = requireRun(userId, projectId, runId);
+        if (ExecutionStateMachine.isTerminal(run.getStatus()) || "CANCELLING".equals(run.getStatus())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "RUN_NOT_UNPAUSABLE", "Run cannot be unpaused");
+        }
+        if (run.getPauseId() == null || "ACTIVE".equals(run.getPauseState()) || "UNPAUSING".equals(run.getPauseState())) {
+            return toSummary(run);
+        }
+        Instant now = clock.instant();
+        int revision = run.getPauseRevision() + 1;
+        run.setPauseRevision(revision);
+        run.setPauseState("UNPAUSING");
+        run.setUpdatedAt(now);
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("pause_id", run.getPauseId().toString());
+        payload.put("revision", revision);
+        payload.put("requested_by", userId.toString());
+        JsonNode envelope = envelopes.command(
+                "execution.unpause",
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                run.getWorkflowId(),
+                run.getWorkflowVersionId(),
+                run.getId(),
+                run.getId(),
+                null,
+                "unpause:" + run.getId() + ":" + revision,
+                payload,
+                now);
+        outbox.enqueue("execution", run.getId(), "execution.unpause", envelope);
+        audit.record(userId, run.getWorkspaceId(), run.getProjectId(), "execution.unpause", "execution", run.getId(), null);
         return toSummary(run);
     }
 
@@ -378,6 +451,8 @@ public class ExecutionService {
                 run.getWorkflowVersionId(),
                 run.getMode(),
                 run.getStatus(),
+                run.getPauseState(),
+                run.getPauseId(),
                 run.getWaitingReason(),
                 run.getCreatedAt(),
                 run.getUpdatedAt());
@@ -391,6 +466,8 @@ public class ExecutionService {
                 run.getWorkflowVersionId(),
                 run.getMode(),
                 run.getStatus(),
+                run.getPauseState(),
+                run.getPauseId(),
                 run.getWaitingReason(),
                 run.getInterruptId(),
                 parseQuiet(run.getInputJson()),

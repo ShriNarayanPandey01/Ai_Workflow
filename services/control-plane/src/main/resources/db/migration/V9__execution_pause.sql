@@ -1,0 +1,4 @@
+ALTER TABLE executions
+    ADD COLUMN pause_state VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    ADD COLUMN pause_id UUID,
+    ADD COLUMN pause_revision INTEGER NOT NULL DEFAULT 0;

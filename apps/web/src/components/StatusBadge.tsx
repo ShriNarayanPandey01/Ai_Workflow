@@ -25,12 +25,20 @@ const STATUS_STYLE: Partial<Record<RunStatus, CSSProperties>> = {
 type StatusBadgeProps = {
   status: string
   waitingReason?: string | null
+  pauseState?: string | null
   className?: string
 }
 
-export const StatusBadge = ({ status, waitingReason, className }: StatusBadgeProps) => {
+export const StatusBadge = ({ status, waitingReason, pauseState, className }: StatusBadgeProps) => {
   const key = status as RunStatus
-  const label = waitingReason ? `${status} · ${waitingReason}` : status
+  const parts = [status]
+  if (pauseState && pauseState !== "ACTIVE") {
+    parts.push(pauseState)
+  }
+  if (waitingReason) {
+    parts.push(waitingReason)
+  }
+  const label = parts.join(" · ")
   return (
     <span
       className={cn(

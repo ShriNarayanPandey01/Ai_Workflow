@@ -34,7 +34,7 @@ export const ProjectsPage = () => {
   })
 
   return (
-    <div>
+    <div className="animate-aiw-fade-up space-y-4">
       <PageHeader title="Projects" actionLabel="New project" onAction={() => setOpen(true)} />
       {query.isLoading ? <Skeleton className="h-24 w-full" /> : null}
       {query.data?.items.length === 0 ? (
@@ -45,32 +45,34 @@ export const ProjectsPage = () => {
           onAction={() => setOpen(true)}
         />
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Updated</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {query.data?.items.map((project) => (
-              <TableRow
-                key={project.projectId}
-                tabIndex={0}
-                className="cursor-pointer"
-                onClick={() => navigate(`/projects/${project.projectId}/workflows`)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    navigate(`/projects/${project.projectId}/workflows`)
-                  }
-                }}
-              >
-                <TableCell>{project.name}</TableCell>
-                <TableCell className="text-muted-foreground">{new Date(project.updatedAt).toLocaleString()}</TableCell>
+        <div className="card-3d overflow-hidden rounded-xl border bg-card">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Updated</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {query.data?.items.map((project) => (
+                <TableRow
+                  key={project.projectId}
+                  tabIndex={0}
+                  className="cursor-pointer transition-colors hover:bg-accent/50"
+                  onClick={() => navigate(`/projects/${project.projectId}/workflows`)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      navigate(`/projects/${project.projectId}/workflows`)
+                    }
+                  }}
+                >
+                  <TableCell className="font-medium">{project.name}</TableCell>
+                  <TableCell className="text-muted-foreground">{new Date(project.updatedAt).toLocaleString()}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>

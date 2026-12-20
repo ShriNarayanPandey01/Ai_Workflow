@@ -72,7 +72,7 @@ export const AppShell = () => {
       </a>
       <aside
         className={cn(
-          "flex flex-col border-r bg-sidebar text-sidebar-foreground",
+          "flex flex-col border-r bg-sidebar text-sidebar-foreground transition-all duration-200 ease-out",
           expanded ? "w-[200px]" : "w-14",
         )}
       >
@@ -142,7 +142,7 @@ export const AppShell = () => {
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 items-center justify-between border-b px-4">
+        <header className="glass-panel flex h-12 items-center justify-between border-b px-4">
           <div className="flex min-w-0 items-center gap-3">
             <Select value={projectId} onValueChange={handleProjectChange}>
               <SelectTrigger className="w-56" aria-label="Select project">

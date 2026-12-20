@@ -24,32 +24,57 @@ const Wordmark = ({ className }: { className?: string }) => (
 )
 
 const GraphMotif = ({ className }: { className?: string }) => (
-  <svg
-    className={className}
-    viewBox="0 0 380 120"
-    role="img"
-    aria-label="Workflow graph: input feeding an AI model through a condition into a human approval gate, then output"
-    fill="none"
-  >
-    <path d="M26 60H86" stroke="var(--border)" strokeWidth="1.5" />
-    <path d="M106 60H176" stroke="var(--border)" strokeWidth="1.5" />
-    <path d="M196 56C226 52 236 32 264 30" stroke="var(--border)" strokeWidth="1.5" />
-    <path d="M288 26C320 24 340 46 344 74" stroke="var(--border)" strokeWidth="1.5" />
-    <path d="M196 64C240 72 304 84 336 88" stroke="var(--border)" strokeWidth="1.5" strokeDasharray="3 4" />
-    <circle cx="16" cy="60" r="6" fill="var(--node-data)" />
-    <circle cx="96" cy="60" r="6" fill="var(--node-ai)" />
-    <circle cx="186" cy="60" r="6" fill="var(--node-control)" />
-    <circle className="motion-safe:animate-pulse" cx="276" cy="28" r="11" fill="var(--human-gold)" opacity="0.25" />
-    <circle cx="276" cy="28" r="6" fill="var(--node-human)" />
-    <circle cx="346" cy="88" r="6" fill="var(--node-data)" />
-    <g fontFamily="var(--font-mono)" fontSize="8" fill="var(--muted-foreground)">
-      <text x="16" y="80" textAnchor="middle">input</text>
-      <text x="96" y="80" textAnchor="middle">ai.chat</text>
-      <text x="186" y="80" textAnchor="middle">condition</text>
-      <text x="276" y="12" textAnchor="middle">approval</text>
-      <text x="346" y="108" textAnchor="middle">output</text>
-    </g>
-  </svg>
+  <div className="card-3d animate-aiw-float rounded-2xl border bg-card/85 p-5 backdrop-blur-md">
+    <svg
+      className={className}
+      viewBox="0 0 380 120"
+      role="img"
+      aria-label="Workflow graph: input feeding an AI model through a condition into a human approval gate, then output"
+      fill="none"
+    >
+      <defs>
+        <filter id="aiw-glow" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="2.5" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <path id="p1" d="M26 60H86" stroke="var(--primary)" strokeOpacity="0.45" strokeWidth="1.8" strokeDasharray="4 4" style={{ animation: "aiw-flow-dash 1.2s linear infinite" }} />
+      <path id="p2" d="M106 60H176" stroke="var(--primary)" strokeOpacity="0.55" strokeWidth="1.8" strokeDasharray="4 4" style={{ animation: "aiw-flow-dash 1.2s linear infinite" }} />
+      <path id="p3" d="M196 56C226 52 236 32 264 30" stroke="var(--node-human)" strokeOpacity="0.65" strokeWidth="1.8" strokeDasharray="4 4" style={{ animation: "aiw-flow-dash 1.2s linear infinite" }} />
+      <path id="p4" d="M288 26C320 24 340 46 344 74" stroke="var(--status-succeeded)" strokeOpacity="0.65" strokeWidth="1.8" strokeDasharray="4 4" style={{ animation: "aiw-flow-dash 1.2s linear infinite" }} />
+      <path d="M196 64C240 72 304 84 336 88" stroke="var(--border)" strokeWidth="1.5" strokeDasharray="3 4" />
+
+      <circle r="3" fill="var(--primary)" filter="url(#aiw-glow)">
+        <animateMotion dur="2.2s" repeatCount="indefinite" path="M26 60H86" />
+      </circle>
+      <circle r="3" fill="var(--node-ai)" filter="url(#aiw-glow)">
+        <animateMotion dur="2.2s" begin="0.4s" repeatCount="indefinite" path="M106 60H176" />
+      </circle>
+      <circle r="3" fill="var(--node-human)" filter="url(#aiw-glow)">
+        <animateMotion dur="2.2s" begin="0.8s" repeatCount="indefinite" path="M196 56C226 52 236 32 264 30" />
+      </circle>
+      <circle r="3" fill="var(--status-succeeded)" filter="url(#aiw-glow)">
+        <animateMotion dur="2.2s" begin="1.2s" repeatCount="indefinite" path="M288 26C320 24 340 46 344 74" />
+      </circle>
+
+      <circle cx="16" cy="60" r="7" fill="var(--node-data)" />
+      <circle cx="96" cy="60" r="7" fill="var(--node-ai)" />
+      <circle cx="186" cy="60" r="7" fill="var(--node-control)" />
+      <circle className="motion-safe:animate-pulse" cx="276" cy="28" r="13" fill="var(--human-gold)" opacity="0.28" />
+      <circle cx="276" cy="28" r="7" fill="var(--node-human)" />
+      <circle cx="346" cy="88" r="7" fill="var(--node-data)" />
+      <g fontFamily="var(--font-mono)" fontSize="8" fill="var(--muted-foreground)">
+        <text x="16" y="82" textAnchor="middle">input</text>
+        <text x="96" y="82" textAnchor="middle">ai.chat</text>
+        <text x="186" y="82" textAnchor="middle">condition</text>
+        <text x="276" y="10" textAnchor="middle">approval</text>
+        <text x="346" y="110" textAnchor="middle">output</text>
+      </g>
+    </svg>
+  </div>
 )
 
 const BrandPanel = () => (

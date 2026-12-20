@@ -5,9 +5,11 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ai_workflow.providers.registry import ProviderRegistry
 
 SERVICE_ROOT = Path(__file__).resolve().parents[3]
 REPO_ROOT = SERVICE_ROOT.parent.parent
@@ -68,21 +70,51 @@ class Settings(BaseSettings):
     contracts_root: Path = Field(default=DEFAULT_CONTRACTS_ROOT, alias="AIW_CONTRACTS_ROOT")
 
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
+    meta_api_key: str | None = Field(default=None, alias="META_API_KEY")
     zenmux_api_key: str | None = Field(default=None, alias="ZENMUX_API_KEY")
     zenmusk_api_key: str | None = Field(default=None, alias="ZENMUSK_API_KEY")
     deepseek_api_key: str | None = Field(default=None, alias="AIW_DEEPSEEK_API_KEY")
-    chat_base_url: str = Field(
-        default="https://zenmux.ai/api/v1",
-        alias="AIW_CHAT_BASE_URL",
-    )
-    chat_routing_provider: str = Field(default="zenmux", alias="AIW_CHAT_ROUTING_PROVIDER")
-    chat_model_id: str = Field(
-        default="deepseek/deepseek-v4-pro",
-        alias="AIW_CHAT_MODEL",
-    )
-    image_generation_model: str = Field(default="", alias="AIW_IMAGE_GENERATION_MODEL")
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    google_api_key: str | None = Field(default=None, alias="GOOGLE_API_KEY")
+
+    chat_base_url_override: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIW_CHAT_BASE_URL", "chat_base_url_override"),
+    )
+    chat_routing_provider: str = Field(
+        default="meta",
+        validation_alias=AliasChoices(
+            "AIW_CHAT_PROVIDER",
+            "AIW_CHAT_ROUTING_PROVIDER",
+            "chat_routing_provider",
+        ),
+    )
+    chat_model_id: str = Field(
+        default="muse-ember-1.1",
+        validation_alias=AliasChoices("AIW_CHAT_MODEL", "chat_model_id"),
+    )
+    image_provider: str = Field(
+        default="meta",
+        validation_alias=AliasChoices("AIW_IMAGE_PROVIDER", "image_provider"),
+    )
+    image_base_url_override: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIW_IMAGE_BASE_URL", "image_base_url_override"),
+    )
+    image_generation_model: str = Field(
+        default="muse-image-2.0",
+        validation_alias=AliasChoices(
+            "AIW_IMAGE_MODEL",
+            "AIW_IMAGE_GENERATION_MODEL",
+            "image_generation_model",
+        ),
+    )
+    embedding_provider: str = Field(
+        default="gemini",
+        validation_alias=AliasChoices("AIW_EMBEDDING_PROVIDER", "embedding_provider"),
+    )
     fake_llm: bool = Field(default=False, alias="AIW_FAKE_LLM")
+    fake_image: bool = Field(default=False, alias="AIW_FAKE_IMAGE")
     fake_embeddings: bool = Field(default=False, alias="AIW_FAKE_EMBEDDINGS")
     embedding_model: str = Field(
         default="gemini-embedding-001",
@@ -114,10 +146,14 @@ class Settings(BaseSettings):
 
     @field_validator(
         "openai_api_key",
+        "meta_api_key",
         "zenmux_api_key",
         "zenmusk_api_key",
         "deepseek_api_key",
         "gemini_api_key",
+        "google_api_key",
+        "chat_base_url_override",
+        "image_base_url_override",
         mode="before",
     )
     @classmethod
@@ -127,21 +163,61 @@ class Settings(BaseSettings):
         text = str(value).strip()
         return text or None
 
+    def provider_registry(self) -> ProviderRegistry:
+        return ProviderRegistry.load(self.contracts_root)
+
+    def known_api_keys(self) -> dict[str, str | None]:
+        return {
+            "OPENAI_API_KEY": self.openai_api_key,
+            "META_API_KEY": self.meta_api_key,
+            "ZENMUX_API_KEY": self.zenmux_api_key,
+            "ZENMUSK_API_KEY": self.zenmusk_api_key,
+            "AIW_DEEPSEEK_API_KEY": self.deepseek_api_key,
+            "GEMINI_API_KEY": self.gemini_api_key,
+            "GOOGLE_API_KEY": self.google_api_key,
+        }
+
+    @property
+    def chat_base_url(self) -> str:
+        return self.provider_registry().resolve_base_url(
+            self.chat_routing_provider,
+            self.chat_base_url_override,
+        )
+
+    @property
+    def image_base_url(self) -> str:
+        return self.provider_registry().resolve_base_url(
+            self.image_provider,
+            self.image_base_url_override,
+        )
+
     @property
     def chat_api_key(self) -> str | None:
-        if self.chat_routing_provider.strip().lower() == "openai":
-            return self.openai_api_key
-        return self.zenmux_api_key or self.zenmusk_api_key or self.deepseek_api_key
+        return self.provider_registry().resolve_api_key(
+            self.chat_routing_provider,
+            self.known_api_keys(),
+        )
+
+    @property
+    def image_api_key(self) -> str | None:
+        return self.provider_registry().resolve_api_key(
+            self.image_provider,
+            self.known_api_keys(),
+        )
+
+    @property
+    def embedding_api_key(self) -> str | None:
+        return self.provider_registry().resolve_api_key(
+            self.embedding_provider,
+            self.known_api_keys(),
+        )
 
     @property
     def chat_model(self) -> str:
-        model = self.chat_model_id.strip()
-        provider = self.chat_routing_provider.strip()
-        if "/" not in model and provider.lower() != "openai":
-            model = f"deepseek/{model}"
-        if provider.lower() not in {"", "openai", "zenmux", "deepseek"} and ":" not in model:
-            model = f"{model}:{provider}"
-        return model
+        return self.provider_registry().normalize_model(
+            self.chat_routing_provider,
+            self.chat_model_id,
+        )
 
     @field_validator(
         "control_plane_internal_url",
@@ -158,7 +234,7 @@ class Settings(BaseSettings):
         text = str(value).strip()
         return text or None
 
-    @field_validator("fake_llm", "fake_embeddings", mode="before")
+    @field_validator("fake_llm", "fake_image", "fake_embeddings", mode="before")
     @classmethod
     def _coerce_fake_llm(cls, value: object) -> object:
         if isinstance(value, str):

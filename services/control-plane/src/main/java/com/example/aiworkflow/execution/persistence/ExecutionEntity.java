@@ -40,6 +40,15 @@ public class ExecutionEntity {
     @Column(name = "interrupt_id")
     private UUID interruptId;
 
+    @Column(name = "pause_state", nullable = false)
+    private String pauseState = "ACTIVE";
+
+    @Column(name = "pause_id")
+    private UUID pauseId;
+
+    @Column(name = "pause_revision", nullable = false)
+    private int pauseRevision;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "input_json", nullable = false, columnDefinition = "jsonb")
     private String inputJson;
@@ -245,5 +254,29 @@ public class ExecutionEntity {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public String getPauseState() {
+        return pauseState;
+    }
+
+    public void setPauseState(String pauseState) {
+        this.pauseState = pauseState;
+    }
+
+    public UUID getPauseId() {
+        return pauseId;
+    }
+
+    public void setPauseId(UUID pauseId) {
+        this.pauseId = pauseId;
+    }
+
+    public int getPauseRevision() {
+        return pauseRevision;
+    }
+
+    public void setPauseRevision(int pauseRevision) {
+        this.pauseRevision = pauseRevision;
     }
 }

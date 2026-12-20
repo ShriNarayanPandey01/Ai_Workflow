@@ -130,17 +130,72 @@ const OperandEditor = ({
           </SelectGroup>
         </SelectContent>
       </Select>
-      <Input
-        className="font-mono"
-        value={value.kind === "path" ? value.value : String(value.value ?? "")}
-        onChange={(event) =>
-          onChange(
-            value.kind === "path"
-              ? { kind: "path", value: event.target.value }
-              : { kind: "literal", value: event.target.value },
-          )
-        }
-      />
+      {value.kind === "literal" ? (
+        <Select
+          value={
+            typeof value.value === "number"
+              ? "number"
+              : typeof value.value === "boolean"
+                ? "boolean"
+                : "string"
+          }
+          onValueChange={(litType) => {
+            if (litType === "number") {
+              const n = Number(value.value)
+              onChange({ kind: "literal", value: Number.isFinite(n) ? n : 0 })
+            } else if (litType === "boolean") {
+              onChange({ kind: "literal", value: value.value === true || value.value === "true" })
+            } else {
+              onChange({ kind: "literal", value: String(value.value ?? "") })
+            }
+          }}
+        >
+          <SelectTrigger className="w-24" aria-label={`${label} literal type`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="string">String</SelectItem>
+              <SelectItem value="number">Number</SelectItem>
+              <SelectItem value="boolean">Boolean</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      ) : null}
+      {value.kind === "literal" && typeof value.value === "boolean" ? (
+        <Select
+          value={value.value ? "true" : "false"}
+          onValueChange={(next) => onChange({ kind: "literal", value: next === "true" })}
+        >
+          <SelectTrigger className="font-mono" aria-label={`${label} boolean value`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="true">true</SelectItem>
+              <SelectItem value="false">false</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      ) : (
+        <Input
+          className="font-mono"
+          type={value.kind === "literal" && typeof value.value === "number" ? "number" : "text"}
+          value={value.kind === "path" ? value.value : String(value.value ?? "")}
+          onChange={(event) => {
+            const raw = event.target.value
+            if (value.kind === "path") {
+              onChange({ kind: "path", value: raw })
+              return
+            }
+            if (typeof value.value === "number") {
+              onChange({ kind: "literal", value: raw === "" ? 0 : Number(raw) })
+              return
+            }
+            onChange({ kind: "literal", value: raw })
+          }}
+        />
+      )}
     </div>
   )
 }

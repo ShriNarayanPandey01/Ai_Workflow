@@ -27,6 +27,9 @@ class PromptTemplateNodeExecutor:
         if not isinstance(variables, dict):
             msg = "ai.prompt-template@1 requires object input port 'variables'"
             raise ValueError(msg)
+        # Unwrap control.loop@1 done envelopes: {"value": {...}, "limit_reached": ..., "iterations": ...}
+        if isinstance(variables.get("value"), dict) and "iterations" in variables and "limit_reached" in variables:
+            variables = variables["value"]
 
         required = config.get("required_variables") or []
         if not isinstance(required, list):

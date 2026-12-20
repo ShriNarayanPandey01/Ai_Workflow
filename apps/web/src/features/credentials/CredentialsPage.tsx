@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
-const TYPES = ["openai_compatible", "market_data", "search", "http_header"]
+const TYPES = ["openai_compatible", "llm_api_key", "market_data", "search", "http_header"]
 
 export const CredentialsPage = () => {
   const { projectId = "" } = useParams()

@@ -170,6 +170,26 @@ public class ExecutionProjector {
                 run.setWaitingReason(null);
                 run.setInterruptId(null);
             }
+            case "execution.paused" -> {
+                int revision = payload.path("revision").asInt(0);
+                if (revision >= run.getPauseRevision()) {
+                    if (payload.hasNonNull("pause_id")) {
+                        run.setPauseId(UUID.fromString(payload.get("pause_id").asText()));
+                    }
+                    run.setPauseRevision(revision);
+                    run.setPauseState("PAUSED");
+                }
+            }
+            case "execution.unpaused" -> {
+                int revision = payload.path("revision").asInt(0);
+                if (revision >= run.getPauseRevision()) {
+                    if (payload.hasNonNull("pause_id")) {
+                        run.setPauseId(UUID.fromString(payload.get("pause_id").asText()));
+                    }
+                    run.setPauseRevision(revision);
+                    run.setPauseState("ACTIVE");
+                }
+            }
             case "node.started", "node.completed", "node.failed" -> upsertNode(run.getId(), envelope, payload, now);
             default -> log.debug("ignored event type {}", type);
         }

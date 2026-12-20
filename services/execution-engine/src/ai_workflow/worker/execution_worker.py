@@ -10,6 +10,7 @@ from ai_workflow.log_context import execution_log_extra
 from ai_workflow.messaging.broker import MessagingNames, RabbitBroker
 from ai_workflow.messaging.envelope import EnvelopeValidationError
 from ai_workflow.runtime.cancel import CancelRegistry
+from ai_workflow.runtime.pause import PauseRegistry
 from ai_workflow.runtime.persistence.database import create_pool, run_migrations
 from ai_workflow.worker.handler import (
     ExecutionCommandHandler,
@@ -69,6 +70,7 @@ async def run_worker() -> None:
         logger.info("Applied migrations: %s", ", ".join(applied), extra=extra)
 
     cancel_registry = CancelRegistry(pool)
+    pause_registry = PauseRegistry(pool)
     broker = RabbitBroker()
     connection = await broker.connect(settings.rabbitmq_url, role=_ROLE)
     channel = await connection.channel()
@@ -80,6 +82,7 @@ async def run_worker() -> None:
         pool=pool,
         channel=channel,
         cancel_registry=cancel_registry,
+        pause_registry=pause_registry,
     )
 
     semaphore = asyncio.Semaphore(settings.worker_prefetch)

@@ -161,6 +161,34 @@ class ParsedExecutionCancel:
         return cls(envelope=envelope, payload=payload, subject=subject)
 
 
+@dataclass(frozen=True, slots=True)
+class ParsedExecutionPause:
+    envelope: MessageEnvelope
+    payload: ExecutionPauseControlPayload
+    subject: ExecutionSubject
+
+    @classmethod
+    def from_document(cls, data: dict[str, Any]) -> ParsedExecutionPause:
+        envelope = MessageEnvelope.model_validate(data)
+        payload = ExecutionPauseControlPayload.model_validate(envelope.payload)
+        subject = ExecutionSubject.model_validate(envelope.subject)
+        return cls(envelope=envelope, payload=payload, subject=subject)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedExecutionUnpause:
+    envelope: MessageEnvelope
+    payload: ExecutionPauseControlPayload
+    subject: ExecutionSubject
+
+    @classmethod
+    def from_document(cls, data: dict[str, Any]) -> ParsedExecutionUnpause:
+        envelope = MessageEnvelope.model_validate(data)
+        payload = ExecutionPauseControlPayload.model_validate(envelope.payload)
+        subject = ExecutionSubject.model_validate(envelope.subject)
+        return cls(envelope=envelope, payload=payload, subject=subject)
+
+
 class EnvelopeValidator:
     """Validates message envelopes against the contracts JSON Schema."""
 

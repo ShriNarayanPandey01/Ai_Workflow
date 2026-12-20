@@ -22,9 +22,11 @@ def _reset_schema_cache() -> Iterator[None]:
 def test_load_production_catalog(repo_contracts_root: Path) -> None:
     manifests = load_catalog_manifests(repo_contracts_root)
 
-    assert len(manifests) == 18
+    assert len(manifests) == 20
     assert "data.input@1" in manifests
     assert "ai.chat-model@1" in manifests
+    assert "ai.agent@1" in manifests
+    assert "ai.image-generate@1" in manifests
 
 
 def test_default_bindings_parsed_from_chat_model(

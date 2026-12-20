@@ -23,5 +23,11 @@ def parse_items_input(raw: JsonValue) -> list[JsonValue]:
         return raw
     if isinstance(raw, dict) and isinstance(raw.get("items"), list):
         return raw["items"]
+    if (
+        isinstance(raw, dict)
+        and isinstance(raw.get("value"), dict)
+        and isinstance(raw["value"].get("items"), list)
+    ):
+        return raw["value"]["items"]
     msg = "for-each items input must be a list or {items: [...]}"
     raise ValueError(msg)

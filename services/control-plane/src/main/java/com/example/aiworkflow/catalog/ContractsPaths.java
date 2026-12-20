@@ -42,6 +42,14 @@ public class ContractsPaths {
         return root.resolve("messages").resolve("envelope.schema.json");
     }
 
+    public Path providerRegistry() {
+        return root.resolve("providers").resolve("registry.json");
+    }
+
+    public Path providerRegistrySchema() {
+        return root.resolve("providers").resolve("registry.schema.json");
+    }
+
     public void requirePresent() {
         if (!Files.isDirectory(catalogDir())) {
             throw new IllegalStateException("Contracts catalog not found at " + catalogDir());

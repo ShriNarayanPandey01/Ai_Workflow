@@ -16,6 +16,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST endpoints for managing encrypted project credentials (stored and referenced by ID, never returned in plaintext).
+ */
 @RestController
 @RequestMapping("/api/v1/projects/{projectId}/credentials")
 public class CredentialController {
@@ -28,11 +31,24 @@ public class CredentialController {
         this.currentUser = currentUser;
     }
 
+    /**
+     * Lists credential metadata (without secret values) configured within a project.
+     *
+     * @param projectId unique identifier of the project
+     * @return list of credential metadata summaries
+     */
     @GetMapping
     public List<CredentialDtos.CredentialResponse> list(@PathVariable UUID projectId) {
         return credentials.list(currentUser.requireUserId(), projectId);
     }
 
+    /**
+     * Encrypts and stores a new credential in the specified project.
+     *
+     * @param projectId unique identifier of the project
+     * @param request credential creation payload containing name, provider/type, and secret data
+     * @return created credential metadata (secret values omitted)
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public CredentialDtos.CredentialResponse create(
@@ -40,6 +56,14 @@ public class CredentialController {
         return credentials.create(currentUser.requireUserId(), projectId, request);
     }
 
+    /**
+     * Updates an existing credential's metadata or rotates its encrypted secret payload.
+     *
+     * @param projectId unique identifier of the project
+     * @param credentialId unique identifier of the credential to update
+     * @param request credential update payload
+     * @return updated credential metadata
+     */
     @PutMapping("/{credentialId}")
     public CredentialDtos.CredentialResponse update(
             @PathVariable UUID projectId,
@@ -48,6 +72,12 @@ public class CredentialController {
         return credentials.update(currentUser.requireUserId(), projectId, credentialId, request);
     }
 
+    /**
+     * Permanently deletes a credential from the project.
+     *
+     * @param projectId unique identifier of the project
+     * @param credentialId unique identifier of the credential to delete
+     */
     @DeleteMapping("/{credentialId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID projectId, @PathVariable UUID credentialId) {

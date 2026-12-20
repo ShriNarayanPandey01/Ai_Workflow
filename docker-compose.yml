@@ -1,3 +1,25 @@
+x-ai-env: &ai-env
+  AIW_FAKE_LLM: ${AIW_FAKE_LLM:-false}
+  AIW_FAKE_IMAGE: ${AIW_FAKE_IMAGE:-false}
+  AIW_FAKE_EMBEDDINGS: ${AIW_FAKE_EMBEDDINGS:-false}
+  META_API_KEY: ${META_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ZENMUX_API_KEY: ${ZENMUX_API_KEY:-}
+  ZENMUSK_API_KEY: ${ZENMUSK_API_KEY:-}
+  AIW_DEEPSEEK_API_KEY: ${AIW_DEEPSEEK_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  AIW_CHAT_PROVIDER: ${AIW_CHAT_PROVIDER:-${AIW_CHAT_ROUTING_PROVIDER:-meta}}
+  AIW_CHAT_BASE_URL: ${AIW_CHAT_BASE_URL:-}
+  AIW_CHAT_MODEL: ${AIW_CHAT_MODEL:-muse-ember-1.1}
+  AIW_IMAGE_PROVIDER: ${AIW_IMAGE_PROVIDER:-meta}
+  AIW_IMAGE_BASE_URL: ${AIW_IMAGE_BASE_URL:-}
+  AIW_IMAGE_MODEL: ${AIW_IMAGE_MODEL:-${AIW_IMAGE_GENERATION_MODEL:-muse-image-2.0}}
+  AIW_EMBEDDING_PROVIDER: ${AIW_EMBEDDING_PROVIDER:-gemini}
+  AIW_EMBEDDING_MODEL: ${AIW_EMBEDDING_MODEL:-gemini-embedding-001}
+  AIW_EMBEDDING_DIMENSIONS: ${AIW_EMBEDDING_DIMENSIONS:-1536}
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -71,27 +93,12 @@ services:
     build:
       context: ./services/execution-engine
     environment:
+      <<: *ai-env
       AIW_DATABASE_URL: postgresql://aiw:aiw@postgres:5432/aiw
       AIW_RABBITMQ_URL: amqp://aiw:aiw@rabbitmq:5672/
       AIW_SERVICE_ROLE: execution-worker
       AIW_CONTRACTS_ROOT: /contracts
-      AIW_FAKE_LLM: ${AIW_FAKE_LLM:-false}
-      AIW_FAKE_IMAGE: ${AIW_FAKE_IMAGE:-false}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ZENMUX_API_KEY: ${ZENMUX_API_KEY:-}
-      ZENMUSK_API_KEY: ${ZENMUSK_API_KEY:-}
-      AIW_CHAT_BASE_URL: ${AIW_CHAT_BASE_URL:-https://zenmux.ai/api/v1}
-      AIW_DEEPSEEK_API_KEY: ${AIW_DEEPSEEK_API_KEY:-}
-      AIW_CHAT_ROUTING_PROVIDER: ${AIW_CHAT_ROUTING_PROVIDER:-zenmux}
-      AIW_CHAT_MODEL: ${AIW_CHAT_MODEL:-deepseek/deepseek-v4-pro}
-      AIW_IMAGE_GENERATION_MODEL: ${AIW_IMAGE_GENERATION_MODEL:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-      AIW_FAKE_EMBEDDINGS: ${AIW_FAKE_EMBEDDINGS:-false}
-      AIW_EMBEDDING_MODEL: ${AIW_EMBEDDING_MODEL:-gemini-embedding-001}
-      AIW_EMBEDDING_DIMENSIONS: ${AIW_EMBEDDING_DIMENSIONS:-1536}
       AIW_GEMINI_TEXT_MODEL: ${AIW_GEMINI_TEXT_MODEL:-gemini-3.5-flash}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       AIW_ANTHROPIC_MODEL: ${AIW_ANTHROPIC_MODEL:-claude-sonnet-4-5}
       AIW_CONTROL_PLANE_INTERNAL_URL: ${AIW_CONTROL_PLANE_INTERNAL_URL:-http://control-plane:8080}
       AIW_INTERNAL_AUTH_TOKEN: ${AIW_INTERNAL_AUTH_TOKEN:-development-only-jwt-secret-must-be-at-least-32-bytes}
@@ -112,21 +119,11 @@ services:
     build:
       context: ./services/execution-engine
     environment:
+      <<: *ai-env
       AIW_DATABASE_URL: postgresql://aiw:aiw@postgres:5432/aiw
       AIW_RABBITMQ_URL: amqp://aiw:aiw@rabbitmq:5672/
       AIW_SERVICE_ROLE: task-worker
       AIW_CONTRACTS_ROOT: /contracts
-      AIW_FAKE_LLM: ${AIW_FAKE_LLM:-false}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ZENMUX_API_KEY: ${ZENMUX_API_KEY:-}
-      ZENMUSK_API_KEY: ${ZENMUSK_API_KEY:-}
-      AIW_CHAT_BASE_URL: ${AIW_CHAT_BASE_URL:-https://zenmux.ai/api/v1}
-      AIW_CHAT_ROUTING_PROVIDER: ${AIW_CHAT_ROUTING_PROVIDER:-zenmux}
-      AIW_CHAT_MODEL: ${AIW_CHAT_MODEL:-deepseek/deepseek-v4-pro}
-      AIW_IMAGE_GENERATION_MODEL: ${AIW_IMAGE_GENERATION_MODEL:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      AIW_EMBEDDING_MODEL: ${AIW_EMBEDDING_MODEL:-gemini-embedding-001}
-      AIW_EMBEDDING_DIMENSIONS: ${AIW_EMBEDDING_DIMENSIONS:-1536}
       AIW_ARTIFACT_DIR: /app/artifacts
     volumes:
       - ./services/execution-engine/src:/app/src:ro

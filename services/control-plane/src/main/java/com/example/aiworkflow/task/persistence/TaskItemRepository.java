@@ -12,11 +12,14 @@ public interface TaskItemRepository extends JpaRepository<TaskItemEntity, UUID> 
 
     Optional<TaskItemEntity> findByTaskJobIdAndItemKey(UUID taskJobId, String itemKey);
 
+    List<TaskItemEntity> findByTaskJobIdOrderByCreatedAtDescIdDesc(
+            UUID taskJobId, org.springframework.data.domain.Pageable pageable);
+
     @Query(
             """
             SELECT i FROM TaskItemEntity i
             WHERE i.taskJobId = :taskJobId
-              AND (:afterCreatedAt IS NULL OR i.createdAt < :afterCreatedAt
+              AND (i.createdAt < :afterCreatedAt
                 OR (i.createdAt = :afterCreatedAt AND i.id < :afterId))
             ORDER BY i.createdAt DESC, i.id DESC
             """)

@@ -18,6 +18,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST endpoints for workflow authoring, draft persistence, graph validation, and version publication within a project.
+ */
 @RestController
 @RequestMapping("/api/v1/projects/{projectId}/workflows")
 public class WorkflowController {
@@ -33,6 +36,14 @@ public class WorkflowController {
         this.currentUser = currentUser;
     }
 
+    /**
+     * Lists workflows belonging to a project using cursor-based pagination.
+     *
+     * @param projectId unique identifier of the project
+     * @param cursor opaque pagination cursor from a previous page, or {@code null} for the first page
+     * @param limit maximum number of workflows to return
+     * @return paginated list of workflow summaries
+     */
     @GetMapping
     public CursorPage<WorkflowDtos.WorkflowSummary> list(
             @PathVariable UUID projectId,
@@ -41,6 +52,13 @@ public class WorkflowController {
         return drafts.list(currentUser.requireUserId(), projectId, cursor, limit);
     }
 
+    /**
+     * Creates a new workflow and initializes its mutable draft within the specified project.
+     *
+     * @param projectId unique identifier of the parent project
+     * @param request workflow creation payload
+     * @return summary of the newly created workflow
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public WorkflowDtos.WorkflowSummary create(
@@ -48,16 +66,38 @@ public class WorkflowController {
         return drafts.create(currentUser.requireUserId(), projectId, request);
     }
 
+    /**
+     * Retrieves summary metadata for a specific workflow in a project.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return workflow summary
+     */
     @GetMapping("/{workflowId}")
     public WorkflowDtos.WorkflowSummary get(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return drafts.get(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Fetches the current mutable draft graph and metadata for a workflow.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return current draft state
+     */
     @GetMapping("/{workflowId}/draft")
     public WorkflowDtos.DraftResponse getDraft(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return drafts.getDraft(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Replaces or updates the mutable draft graph for a workflow (with optimistic concurrency checks if provided).
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @param request updated draft graph payload
+     * @return persisted draft state
+     */
     @PutMapping("/{workflowId}/draft")
     public WorkflowDtos.DraftResponse putDraft(
             @PathVariable UUID projectId,
@@ -66,22 +106,51 @@ public class WorkflowController {
         return drafts.putDraft(currentUser.requireUserId(), projectId, workflowId, request);
     }
 
+    /**
+     * Validates the current workflow draft against node manifest schemas and graph rules without publishing.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return validation result containing any errors or warnings
+     */
     @PostMapping("/{workflowId}/validate")
     public WorkflowDtos.ValidateResponse validate(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return publication.validate(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Validates the current draft and publishes it as a new immutable workflow version.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return newly published immutable version details
+     */
     @PostMapping("/{workflowId}/publish")
     @ResponseStatus(HttpStatus.CREATED)
     public WorkflowDtos.VersionDetail publish(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return publication.publish(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Lists all published immutable versions of a workflow.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return list of published version summaries
+     */
     @GetMapping("/{workflowId}/versions")
     public List<WorkflowDtos.VersionSummary> versions(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return publication.listVersions(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Retrieves the full definition of a specific published workflow version.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @param version 1-based version number to retrieve
+     * @return immutable version details including graph definition
+     */
     @GetMapping("/{workflowId}/versions/{version}")
     public WorkflowDtos.VersionDetail version(
             @PathVariable UUID projectId, @PathVariable UUID workflowId, @PathVariable int version) {

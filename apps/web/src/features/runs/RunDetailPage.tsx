@@ -14,14 +14,18 @@ export const RunDetailPage = () => {
   })
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <div>
+    <div className="animate-aiw-fade-up grid gap-4 lg:grid-cols-2">
+      <div className="card-3d rounded-xl border bg-card p-4">
         <PageHeader title="Run inspector" description={runId} />
         <RunPanel projectId={projectId} runId={runId} />
       </div>
-      <div>
-        <p className="mb-2 text-sm font-medium">Output</p>
-        <Textarea readOnly value={JSON.stringify(query.data?.output ?? query.data ?? {}, null, 2)} className="min-h-80" />
+      <div className="card-3d flex flex-col rounded-xl border bg-card p-4">
+        <p className="mb-2 text-sm font-semibold">Output</p>
+        <Textarea
+          readOnly
+          value={JSON.stringify(query.data?.output ?? query.data ?? {}, null, 2)}
+          className="min-h-80 flex-1 font-mono text-xs"
+        />
       </div>
     </div>
   )

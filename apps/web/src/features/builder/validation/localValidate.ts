@@ -18,12 +18,12 @@ export const localValidate = (definition: WorkflowDefinition): ProblemError[] =>
   })
   definition.nodes.forEach((node) => {
     if (node.type === "control.loop@1") {
-      const max = node.config.maxIterations
+      const max = node.config.max_iterations ?? node.config.maxIterations
       if (typeof max !== "number" || max < 1) {
         errors.push({
           code: "UNBOUNDED_LOOP",
-          message: "Loop requires maxIterations",
-          path: "/config/maxIterations",
+          message: "Loop requires max_iterations",
+          path: "/config/max_iterations",
           nodeId: node.id,
         })
       }

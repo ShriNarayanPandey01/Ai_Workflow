@@ -144,6 +144,30 @@ class EventPublisher:
             idempotency_suffix="execution.failed",
         )
 
+    async def publish_execution_paused(self, *, pause_id: UUID, revision: int) -> int:
+        return await self.publish(
+            message_type="execution.paused",
+            routing_key=self._names.EXECUTION_PAUSED_ROUTING_KEY,
+            payload={
+                "pause_id": str(pause_id),
+                "revision": revision,
+                "pause_state": "PAUSED",
+            },
+            idempotency_suffix="execution.paused",
+        )
+
+    async def publish_execution_unpaused(self, *, pause_id: UUID, revision: int) -> int:
+        return await self.publish(
+            message_type="execution.unpaused",
+            routing_key=self._names.EXECUTION_UNPAUSED_ROUTING_KEY,
+            payload={
+                "pause_id": str(pause_id),
+                "revision": revision,
+                "pause_state": "ACTIVE",
+            },
+            idempotency_suffix="execution.unpaused",
+        )
+
     async def publish_execution_waiting(
         self,
         *,
