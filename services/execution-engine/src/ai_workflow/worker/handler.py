@@ -565,26 +565,51 @@ class ExecutionCommandHandler:
             revision=parsed.payload.revision,
             requested=True,
         )
-        if applied:
+        should_continue = applied
+        if not applied:
+            current = await self._pause_registry.get(parsed.subject.run_id)
+            should_continue = (
+                current is not None
+                and current.requested is True
+                and current.pause_id == parsed.payload.pause_id
+                and current.revision == parsed.payload.revision
+            )
+        if should_continue:
             checkpointer = PostgresCheckpointer(self._pool)
-            state = await checkpointer.load(thread_id=parsed.subject.run_id)
-            if state is not None and get_interrupt(state) is not None:
-                state.runtime[_MANUAL_PAUSE_KEY] = {
-                    "pause_id": str(parsed.payload.pause_id),
-                    "revision": parsed.payload.revision,
-                    "paused_at": datetime.now(UTC).isoformat(),
-                }
-                await checkpointer.save(thread_id=parsed.subject.run_id, state=state)
-                publisher = EventPublisher(
-                    pool=self._pool,
-                    channel=self._channel,
-                    source_envelope=parsed.envelope,
-                    subject=parsed.subject,
-                )
-                await publisher.publish_execution_paused(
-                    pause_id=parsed.payload.pause_id,
-                    revision=parsed.payload.revision,
-                )
+            lease_acquired = False
+            try:
+                await self._acquire_lease(parsed.subject.run_id)
+                lease_acquired = True
+                state = await checkpointer.load(thread_id=parsed.subject.run_id)
+                if state is not None and get_interrupt(state) is not None:
+                    existing_pause = state.runtime.get(_MANUAL_PAUSE_KEY)
+                    if not (
+                        isinstance(existing_pause, dict)
+                        and existing_pause.get("pause_id") == str(parsed.payload.pause_id)
+                        and existing_pause.get("revision") == parsed.payload.revision
+                    ):
+                        state.runtime[_MANUAL_PAUSE_KEY] = {
+                            "pause_id": str(parsed.payload.pause_id),
+                            "revision": parsed.payload.revision,
+                            "paused_at": datetime.now(UTC).isoformat(),
+                        }
+                        await checkpointer.save(thread_id=parsed.subject.run_id, state=state)
+                        publisher = EventPublisher(
+                            pool=self._pool,
+                            channel=self._channel,
+                            source_envelope=parsed.envelope,
+                            subject=parsed.subject,
+                        )
+                        await publisher.publish_execution_paused(
+                            pause_id=parsed.payload.pause_id,
+                            revision=parsed.payload.revision,
+                        )
+            except LeaseError:
+                await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                raise
+            finally:
+                if lease_acquired:
+                    await self._release_lease(parsed.subject.run_id)
 
         await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
 
@@ -614,8 +639,16 @@ class ExecutionCommandHandler:
             requested=False,
         )
         if not applied:
-            await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
-            return
+            current = await self._pause_registry.get(parsed.subject.run_id)
+            is_same_unpause = (
+                current is not None
+                and current.requested is False
+                and current.pause_id == parsed.payload.pause_id
+                and current.revision == parsed.payload.revision
+            )
+            if not is_same_unpause:
+                await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+                return
 
         publisher = EventPublisher(
             pool=self._pool,
@@ -623,17 +656,30 @@ class ExecutionCommandHandler:
             source_envelope=parsed.envelope,
             subject=parsed.subject,
         )
-        await publisher.publish_execution_unpaused(
-            pause_id=parsed.payload.pause_id,
-            revision=parsed.payload.revision,
-        )
+        if applied:
+            await publisher.publish_execution_unpaused(
+                pause_id=parsed.payload.pause_id,
+                revision=parsed.payload.revision,
+            )
 
         checkpointer = PostgresCheckpointer(self._pool)
         state = await checkpointer.load(thread_id=parsed.subject.run_id)
         if state is not None and isinstance(state.runtime.get(_MANUAL_PAUSE_KEY), dict):
             if get_interrupt(state) is not None:
-                del state.runtime[_MANUAL_PAUSE_KEY]
-                await checkpointer.save(thread_id=parsed.subject.run_id, state=state)
+                lease_acquired = False
+                try:
+                    await self._acquire_lease(parsed.subject.run_id)
+                    lease_acquired = True
+                    fresh = await checkpointer.load(thread_id=parsed.subject.run_id)
+                    if fresh is not None and isinstance(fresh.runtime.get(_MANUAL_PAUSE_KEY), dict):
+                        del fresh.runtime[_MANUAL_PAUSE_KEY]
+                        await checkpointer.save(thread_id=parsed.subject.run_id, state=fresh)
+                except LeaseError:
+                    await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                    raise
+                finally:
+                    if lease_acquired:
+                        await self._release_lease(parsed.subject.run_id)
                 await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
                 return
 
