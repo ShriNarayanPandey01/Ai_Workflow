@@ -149,7 +149,8 @@ class ProviderRegistry:
             if native and spec.native_base_url:
                 return spec.native_base_url
             return spec.default_base_url
-        return "https://api.meta.ai/v1"
+        zenmux = self.get("zenmux")
+        return zenmux.default_base_url if zenmux is not None else "https://zenmux.ai/api/v1"
 
     def resolve_api_key(
         self,
@@ -271,6 +272,23 @@ class ProviderFactory:
             effective_provider,
             base_url or env_base,
         )
+        # Never send server-owned environment keys to an untrusted custom endpoint.
+        if api_key is None and base_url:
+            trusted_urls = {
+                url
+                for url in (
+                    spec.default_base_url if spec is not None else None,
+                    spec.native_base_url if spec is not None else None,
+                    self._registry.resolve_base_url(effective_provider, env_base),
+                )
+                if url
+            }
+            if resolved_base_url not in trusted_urls:
+                msg = (
+                    f"Custom base_url '{resolved_base_url}' for provider '{effective_provider}' "
+                    "requires a project credential on credential_refs.provider"
+                )
+                raise ValueError(msg)
         canonical = self._registry.canonical_id(effective_provider)
         cache_key = (canonical, resolved_base_url, resolved_key)
         client = self._chat_cache.get(cache_key)
@@ -313,6 +331,23 @@ class ProviderFactory:
             effective_provider,
             base_url or env_base,
         )
+        # Never send server-owned environment keys to an untrusted custom endpoint.
+        if api_key is None and base_url:
+            trusted_urls = {
+                url
+                for url in (
+                    spec.default_base_url if spec is not None else None,
+                    spec.native_base_url if spec is not None else None,
+                    self._registry.resolve_base_url(effective_provider, env_base),
+                )
+                if url
+            }
+            if resolved_base_url not in trusted_urls:
+                msg = (
+                    f"Custom base_url '{resolved_base_url}' for provider '{effective_provider}' "
+                    "requires a project credential on credential_refs.provider"
+                )
+                raise ValueError(msg)
         canonical = self._registry.canonical_id(effective_provider)
         cache_key = (canonical, resolved_base_url, resolved_key)
         client = self._image_cache.get(cache_key)

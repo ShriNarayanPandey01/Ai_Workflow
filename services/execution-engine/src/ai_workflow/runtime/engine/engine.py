@@ -19,7 +19,7 @@ from ai_workflow.contracts.workflow.definition import (
 from ai_workflow.nodes.base import TransientNodeError
 from ai_workflow.runtime.cancel import CancelRegistry
 from ai_workflow.providers.chat import FakeChatProvider
-from ai_workflow.runtime.control.agent import AgentRuntime
+from ai_workflow.runtime.control.agent import AgentClusterCancelled, AgentRuntime
 from ai_workflow.runtime.control.foreach import ForEachControlError, ForEachRuntime
 from ai_workflow.runtime.engine.dispatch import (
     CollectInjectHandler,
@@ -575,6 +575,19 @@ async def _execute_loop(
                     retry=retry_policy,
                     context_factory=context_factory,
                 )
+        except AgentClusterCancelled as cancel_exc:
+            await _checkpoint_state(
+                checkpointer=checkpointer,
+                run_id=run_id,
+                state=state,
+                scheduler=scheduler,
+                max_payload_bytes=max_payload_bytes,
+            )
+            return WorkflowRunCancelled(
+                run_id=run_id,
+                reason=cancel_exc.reason,
+                state=state,
+            )
         except WorkflowInterrupt as interrupt:
             save_interrupt(
                 state,
@@ -1170,6 +1183,14 @@ async def resume_workflow(
                 state=state,
             )
 
+    raw_deadline = state.runtime.get(RuntimeKeys.DEADLINE)
+    deadline: datetime | None = None
+    if isinstance(raw_deadline, str):
+        try:
+            deadline = datetime.fromisoformat(raw_deadline)
+        except ValueError:
+            deadline = None
+
     return await _execute_loop(
         workflow=workflow,
         registry=registry,
@@ -1190,6 +1211,7 @@ async def resume_workflow(
         credential_resolver=credential_resolver,
         task_dispatcher=task_dispatcher,
         agent_runtime=agent_runtime,
+        deadline=deadline,
         max_parallel_nodes=min(
             workflow.execution_policy.max_parallel_nodes,
             max_parallel_nodes_cap,

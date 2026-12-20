@@ -91,14 +91,18 @@ def build_runner_registry(
 
     if image_provider is not None:
         img_provider = image_provider
-    elif settings is not None:
+    elif settings is not None and settings.fake_image:
+        img_provider = FakeImageProvider()
+    elif settings is not None and settings.image_api_key:
         img_provider = build_image_provider(
-            fake_image=settings.fake_image,
+            fake_image=False,
             api_key=settings.image_api_key,
             base_url=settings.image_base_url,
         )
     else:
-        img_provider = FakeImageProvider()
+        # Defer image client creation until an image node actually runs so
+        # chat-only deployments without an image API key still boot cleanly.
+        img_provider = None
 
     resolver = credential_resolver
     if resolver is None and settings is not None:

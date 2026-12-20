@@ -71,7 +71,16 @@ export const ProviderModelPicker = ({ capability, config, onChange }: ProviderMo
       return
     }
     setCustomMode(false)
-    onChange({ ...config, model: value })
+    // When "Server default" is active and user picks a curated model, persist its owning
+    // provider so e.g. selecting gpt-4o-mini routes to OpenAI instead of the default Meta endpoint.
+    const ownerProvider = !activeProvider
+      ? providers.find((p) => (p.models[capability] ?? []).some((m) => m.id === value))
+      : undefined
+    onChange(
+      ownerProvider
+        ? { ...config, provider: ownerProvider.id, model: value }
+        : { ...config, model: value },
+    )
   }
 
   return (

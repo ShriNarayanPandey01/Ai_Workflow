@@ -130,8 +130,41 @@ const OperandEditor = ({
           </SelectGroup>
         </SelectContent>
       </Select>
+      {value.kind === "literal" ? (
+        <Select
+          value={
+            typeof value.value === "number"
+              ? "number"
+              : typeof value.value === "boolean"
+                ? "boolean"
+                : "string"
+          }
+          onValueChange={(litType) => {
+            if (litType === "number") {
+              const n = Number(value.value)
+              onChange({ kind: "literal", value: Number.isFinite(n) ? n : 0 })
+            } else if (litType === "boolean") {
+              onChange({ kind: "literal", value: value.value === true || value.value === "true" })
+            } else {
+              onChange({ kind: "literal", value: String(value.value ?? "") })
+            }
+          }}
+        >
+          <SelectTrigger className="w-24" aria-label={`${label} literal type`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="string">String</SelectItem>
+              <SelectItem value="number">Number</SelectItem>
+              <SelectItem value="boolean">Boolean</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      ) : null}
       <Input
         className="font-mono"
+        type={value.kind === "literal" && typeof value.value === "number" ? "number" : "text"}
         value={value.kind === "path" ? value.value : String(value.value ?? "")}
         onChange={(event) => {
           const raw = event.target.value
@@ -139,8 +172,15 @@ const OperandEditor = ({
             onChange({ kind: "path", value: raw })
             return
           }
-          const parsed = /^-?\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw.trim()) : raw
-          onChange({ kind: "literal", value: parsed })
+          if (typeof value.value === "number") {
+            onChange({ kind: "literal", value: raw === "" ? 0 : Number(raw) })
+            return
+          }
+          if (typeof value.value === "boolean") {
+            onChange({ kind: "literal", value: raw.trim().toLowerCase() === "true" })
+            return
+          }
+          onChange({ kind: "literal", value: raw })
         }}
       />
     </div>

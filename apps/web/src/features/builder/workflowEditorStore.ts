@@ -147,15 +147,38 @@ export const removeNodes = (definition: WorkflowDefinition, nodeIds: string[]): 
   const idSet = new Set(nodeIds)
   return {
     ...definition,
-    nodes: definition.nodes.filter((node) => !idSet.has(node.id)),
+    nodes: definition.nodes
+      .filter((node) => !idSet.has(node.id))
+      .map((node) =>
+        node.input_bindings?.length
+          ? {
+              ...node,
+              input_bindings: node.input_bindings.filter((b) => !idSet.has(b.source_node_id)),
+            }
+          : node,
+      ),
     edges: definition.edges.filter((edge) => !idSet.has(edge.source_node_id) && !idSet.has(edge.target_node_id)),
   }
 }
 
 export const removeEdges = (definition: WorkflowDefinition, edgeIds: string[]): WorkflowDefinition => {
   const idSet = new Set(edgeIds)
+  const removed = definition.edges.filter((edge) => idSet.has(edge.id))
+  const removedKeys = new Set(
+    removed.map((e) => `${e.target_node_id}|${e.target_port}|${e.source_node_id}|${e.source_port}`),
+  )
   return {
     ...definition,
+    nodes: definition.nodes.map((node) =>
+      node.input_bindings?.length
+        ? {
+            ...node,
+            input_bindings: node.input_bindings.filter(
+              (b) => !removedKeys.has(`${node.id}|${b.target_port}|${b.source_node_id}|${b.source_port}`),
+            ),
+          }
+        : node,
+    ),
     edges: definition.edges.filter((edge) => !idSet.has(edge.id)),
   }
 }

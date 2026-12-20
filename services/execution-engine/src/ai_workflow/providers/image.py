@@ -136,16 +136,23 @@ class OpenAICompatibleImageProvider:
             raise RuntimeError(msg)
 
         item = data[0]
-        output_format = str(payload.get("output_format") or "webp").lower()
+        raw_output_format = payload.get("output_format")
+        output_format = (
+            str(raw_output_format).strip().lower()
+            if isinstance(raw_output_format, str) and raw_output_format.strip()
+            else None
+        )
         size = str(payload.get("size") or request.size)
-        content_type = f"image/{'jpeg' if output_format == 'jpg' else output_format}"
 
         b64_json = item.get("b64_json")
         if isinstance(b64_json, str) and b64_json:
+            image_bytes = base64.b64decode(b64_json)
+            fmt = output_format or _sniff_image_format(image_bytes)
+            content_type = f"image/{'jpeg' if fmt == 'jpg' else fmt}"
             return ImageResult(
-                image_bytes=base64.b64decode(b64_json),
+                image_bytes=image_bytes,
                 content_type=content_type,
-                output_format=output_format,
+                output_format=fmt,
                 size=size,
                 model=request.model,
             )
@@ -156,17 +163,41 @@ class OpenAICompatibleImageProvider:
             if img_resp.status_code >= 400:
                 msg = f"Failed to download generated image: HTTP {img_resp.status_code}"
                 raise RuntimeError(msg)
-            resp_ct = img_resp.headers.get("content-type", content_type).split(";", 1)[0].strip()
+            image_bytes = img_resp.content
+            resp_ct = img_resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            fmt = output_format or _format_from_content_type(resp_ct) or _sniff_image_format(image_bytes)
+            content_type = resp_ct or f"image/{'jpeg' if fmt == 'jpg' else fmt}"
             return ImageResult(
-                image_bytes=img_resp.content,
-                content_type=resp_ct or content_type,
-                output_format=output_format,
+                image_bytes=image_bytes,
+                content_type=content_type,
+                output_format=fmt,
                 size=size,
                 model=request.model,
             )
 
         msg = "Image provider response contained neither b64_json nor url"
         raise RuntimeError(msg)
+
+
+def _format_from_content_type(content_type: str) -> str | None:
+    if not content_type.startswith("image/"):
+        return None
+    subtype = content_type.split("/", 1)[1].split("+", 1)[0].strip().lower()
+    if subtype == "jpeg":
+        return "jpg"
+    return subtype or None
+
+
+def _sniff_image_format(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    return "png"
 
 
 def build_image_provider(
