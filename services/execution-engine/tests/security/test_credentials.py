@@ -84,7 +84,7 @@ async def test_chat_model_uses_credential_resolver() -> None:
         credential_resolver=resolver,
     )
     with respx.mock:
-        respx.post("https://zenmux.ai/api/v1/chat/completions").respond(
+        respx.post("https://api.meta.ai/v1/chat/completions").respond(
             200,
             json={
                 "choices": [{"message": {"content": "hello back"}}],

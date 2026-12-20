@@ -9,12 +9,14 @@ import org.springframework.data.repository.query.Param;
 
 public interface ProjectRepository extends JpaRepository<ProjectEntity, UUID> {
 
+    List<ProjectEntity> findByWorkspaceIdOrderByCreatedAtDescIdDesc(
+            UUID workspaceId, org.springframework.data.domain.Pageable pageable);
+
     @Query(
             """
             select p from ProjectEntity p
             where p.workspaceId = :workspaceId
-              and (:cursorCreatedAt is null
-                   or p.createdAt < :cursorCreatedAt
+              and (p.createdAt < :cursorCreatedAt
                    or (p.createdAt = :cursorCreatedAt and p.id < :cursorId))
             order by p.createdAt desc, p.id desc
             """)

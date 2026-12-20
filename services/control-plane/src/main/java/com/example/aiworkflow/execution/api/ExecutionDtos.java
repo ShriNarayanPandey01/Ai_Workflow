@@ -26,6 +26,8 @@ public final class ExecutionDtos {
             UUID workflowVersionId,
             String mode,
             String status,
+            String pauseState,
+            UUID pauseId,
             String waitingReason,
             Instant createdAt,
             Instant updatedAt) {}
@@ -40,6 +42,8 @@ public final class ExecutionDtos {
             UUID workflowVersionId,
             String mode,
             String status,
+            String pauseState,
+            UUID pauseId,
             String waitingReason,
             UUID interruptId,
             JsonNode input,

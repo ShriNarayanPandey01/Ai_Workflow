@@ -11,11 +11,13 @@ type SchemaFormProps = {
   schema: JsonSchema
   value: Record<string, JsonValue>
   onChange: (value: Record<string, JsonValue>) => void
+  omitKeys?: string[]
 }
 
-export const SchemaForm = ({ schema, value, onChange }: SchemaFormProps) => {
+export const SchemaForm = ({ schema, value, onChange, omitKeys }: SchemaFormProps) => {
   const properties = (schema.properties as Record<string, JsonSchema> | undefined) ?? {}
   const required = (schema.required as string[] | undefined) ?? []
+  const hidden = new Set(omitKeys ?? [])
 
   const handleChange = (key: string, next: JsonValue) => {
     onChange({ ...value, [key]: next })
@@ -23,7 +25,9 @@ export const SchemaForm = ({ schema, value, onChange }: SchemaFormProps) => {
 
   return (
     <div className="flex flex-col gap-3">
-      {Object.entries(properties).map(([key, field]) => {
+      {Object.entries(properties)
+        .filter(([key]) => !hidden.has(key))
+        .map(([key, field]) => {
         const fieldType = field.type
         const enums = field.enum as string[] | undefined
         const label = `${key}${required.includes(key) ? " *" : ""}`
@@ -73,13 +77,15 @@ export const SchemaForm = ({ schema, value, onChange }: SchemaFormProps) => {
             </div>
           )
         }
-        if (fieldType === "object") {
+        if (fieldType === "object" || fieldType === "array") {
+          const fallback = fieldType === "array" ? [] : {}
           return (
             <div key={key} className="flex flex-col gap-1">
               <Label htmlFor={key}>{label}</Label>
               <Textarea
                 id={key}
-                value={JSON.stringify(value[key] ?? {}, null, 2)}
+                className="font-mono text-xs"
+                value={JSON.stringify(value[key] ?? fallback, null, 2)}
                 onChange={(event) => {
                   try {
                     handleChange(key, JSON.parse(event.target.value) as JsonValue)

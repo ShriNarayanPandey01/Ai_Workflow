@@ -127,6 +127,7 @@ export type WorkflowNode = {
   type: string
   position: Position
   config: Record<string, JsonValue>
+  metadata?: Record<string, JsonValue>
   credential_refs?: Record<string, string>
   resource_refs?: Record<string, string>
   input_bindings?: InputBinding[]
@@ -201,6 +202,24 @@ export type NodeManifest = {
   ui: { icon: string; color_token: string; inspector?: string | null }
 }
 
+export type ModelCapability = "chat" | "image" | "embedding"
+
+export type ModelSpec = {
+  id: string
+  display_name: string
+  default_max_output_tokens?: number
+}
+
+export type ModelProvider = {
+  id: string
+  display_name: string
+  api_style: "openai_compatible" | "gemini_native" | "anthropic_native"
+  default_base_url: string
+  capabilities: ModelCapability[]
+  aliases?: string[]
+  models: Partial<Record<ModelCapability, ModelSpec[]>>
+}
+
 export type RunStatus =
   | "QUEUED"
   | "RUNNING"
@@ -211,12 +230,16 @@ export type RunStatus =
   | "CANCELLED"
   | "TIMED_OUT"
 
+export type PauseState = "ACTIVE" | "PAUSING" | "PAUSED" | "UNPAUSING"
+
 export type ExecutionSummary = {
   runId: string
   workflowId: string
   workflowVersionId?: string | null
   mode: string
   status: RunStatus
+  pauseState?: PauseState
+  pauseId?: string | null
   waitingReason?: string | null
   createdAt: string
   updatedAt: string

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { approvalApi, executionApi, taskApi } from "@/api/resources"
 import { getAccessToken } from "@/api/client"
@@ -16,6 +16,7 @@ type RunPanelProps = {
 }
 
 export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
+  const queryClient = useQueryClient()
   const detail = useQuery({
     queryKey: ["run", projectId, runId],
     queryFn: () => executionApi.get(projectId, runId ?? ""),
@@ -31,7 +32,8 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
   const approvals = useQuery({
     queryKey: ["approvals", projectId],
     queryFn: () => approvalApi.list(projectId),
-    enabled: detail.data?.waitingReason === "HUMAN",
+    enabled: detail.data?.status === "WAITING" && detail.data?.waitingReason === "HUMAN",
+    refetchInterval: detail.data?.status === "WAITING" && detail.data?.waitingReason === "HUMAN" ? 1500 : false,
   })
   const tasks = useQuery({
     queryKey: ["run-tasks", projectId, runId],
@@ -76,8 +78,14 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
               setSse((state) => {
                 const next = applyEvent(state, event)
                 lastIdRef.current = next.lastId
-                if (next.connection === "ended") {
+                if (
+                  next.connection === "ended" ||
+                  event.type === "execution.paused" ||
+                  event.type === "execution.unpaused" ||
+                  event.type === "execution.waiting"
+                ) {
                   void detail.refetch()
+                  void approvals.refetch()
                 }
                 return next
               })
@@ -101,39 +109,113 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
     onSuccess: () => toast.success("Cancel requested"),
   })
 
+  const pause = useMutation({
+    mutationFn: () => executionApi.pause(projectId, runId ?? ""),
+    onSuccess: () => {
+      toast.success("Pause requested")
+      void detail.refetch()
+    },
+  })
+
+  const unpause = useMutation({
+    mutationFn: () => executionApi.unpause(projectId, runId ?? ""),
+    onSuccess: () => {
+      toast.success("Unpause requested")
+      void detail.refetch()
+    },
+  })
+
+  const pendingApproval = approvals.data?.find(
+    (item) => item.runId === runId && item.status === "PENDING",
+  )
+
   const decide = useMutation({
     mutationFn: (decision: string) => {
-      const approval = approvals.data?.find((item) => item.runId === runId)
-      if (!approval) {
-        throw new Error("No approval")
+      if (!pendingApproval) {
+        throw new Error("No pending approval")
       }
-      return approvalApi.decide(projectId, runId ?? "", approval.approvalId, decision, JSON.parse(payload))
+      return approvalApi.decide(projectId, runId ?? "", pendingApproval.approvalId, decision, JSON.parse(payload))
     },
-    onSuccess: () => toast.success("Decision submitted"),
+    onSuccess: () => {
+      toast.success("Decision submitted")
+      void queryClient.invalidateQueries({ queryKey: ["approvals"] })
+      void detail.refetch()
+    },
   })
 
   if (!runId) {
     return <p className="p-3 text-xs text-muted-foreground">Start a run to inspect live events.</p>
   }
 
+  const isTerminal = Boolean(
+    detail.data?.status && ["SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(detail.data.status),
+  )
+  const pauseState = detail.data?.pauseState ?? "ACTIVE"
+
   return (
-    <div className="flex h-full flex-col p-2">
+    <div className="flex h-full flex-col overflow-y-auto p-2.5">
       <div className="mb-2 flex items-center gap-2">
-        {detail.data ? <StatusBadge status={detail.data.status} waitingReason={detail.data.waitingReason} /> : null}
+        {detail.data ? (
+          <StatusBadge
+            status={detail.data.status}
+            waitingReason={detail.data.waitingReason}
+            pauseState={detail.data.pauseState}
+          />
+        ) : null}
         <BadgeChip label={sse.connection} />
+        {!isTerminal && (pauseState === "PAUSED" || pauseState === "PAUSING") ? (
+          <Button size="sm" variant="outline" disabled={unpause.isPending} onClick={() => unpause.mutate()}>
+            Unpause
+          </Button>
+        ) : null}
+        {!isTerminal && pauseState === "ACTIVE" ? (
+          <Button size="sm" variant="outline" disabled={pause.isPending} onClick={() => pause.mutate()}>
+            Pause
+          </Button>
+        ) : null}
         <Button size="sm" variant="outline" onClick={() => cancel.mutate()}>
           Cancel
         </Button>
       </div>
-      {detail.data?.waitingReason === "HUMAN" ? (
-        <div className="mb-2 flex flex-col gap-1 rounded-md border p-2">
-          <p className="text-xs font-medium">Pending approval</p>
-          <Textarea value={payload} onChange={(e) => setPayload(e.target.value)} />
-          <div className="flex gap-1">
-            <Button size="sm" onClick={() => decide.mutate("APPROVE")}>
+      {detail.data?.status === "WAITING" && detail.data?.waitingReason === "HUMAN" && pendingApproval ? (
+        <div className="mb-2 flex flex-col gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+              Human approval required
+            </p>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {pendingApproval.approvalId.slice(0, 8)}
+            </span>
+          </div>
+          {pendingApproval.request ? (
+            <pre className="max-h-20 overflow-auto rounded border bg-background/80 p-1.5 font-mono text-[10px] text-muted-foreground">
+              {JSON.stringify(pendingApproval.request, null, 2)}
+            </pre>
+          ) : null}
+          <Textarea
+            aria-label="Approval decision payload"
+            value={payload}
+            onChange={(e) => setPayload(e.target.value)}
+            className="min-h-12 font-mono text-[11px]"
+          />
+          <div className="flex gap-1.5">
+            <Button size="sm" disabled={decide.isPending} onClick={() => decide.mutate("APPROVE")}>
               Approve
             </Button>
-            <Button size="sm" variant="destructive" onClick={() => decide.mutate("REJECT")}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={decide.isPending}
+              onClick={() => decide.mutate("EDIT")}
+            >
+              Submit Review
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={decide.isPending}
+              onClick={() => decide.mutate("REJECT")}
+            >
               Reject
             </Button>
           </div>

@@ -91,11 +91,10 @@ public class TaskService {
         requireTask(userId, projectId, taskId);
         Cursors.Key key = cursor == null ? null : Cursors.decode(cursor);
         int capped = Math.min(Math.max(limit, 1), 100);
-        List<TaskItemEntity> rows = items.listPage(
-                taskId,
-                key == null ? null : key.createdAt(),
-                key == null ? null : key.id(),
-                org.springframework.data.domain.PageRequest.of(0, capped + 1));
+        var pageable = org.springframework.data.domain.PageRequest.of(0, capped + 1);
+        List<TaskItemEntity> rows = key == null
+                ? items.findByTaskJobIdOrderByCreatedAtDescIdDesc(taskId, pageable)
+                : items.listPage(taskId, key.createdAt(), key.id(), pageable);
         List<TaskItemEntity> page = rows.size() > capped ? rows.subList(0, capped) : rows;
         String next = rows.size() > capped
                 ? Cursors.encode(page.getLast().getCreatedAt(), page.getLast().getId())

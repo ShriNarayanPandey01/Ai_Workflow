@@ -175,7 +175,7 @@ def test_non_strict_build_without_executors(
     registry = RuntimeRegistry(contracts_root=repo_contracts_root)
     built = registry.build(strict_catalog=False)
 
-    assert len(built.catalog) == 18
+    assert len(built.catalog) == 20
     assert not built.nodes
     assert not built.tasks
 

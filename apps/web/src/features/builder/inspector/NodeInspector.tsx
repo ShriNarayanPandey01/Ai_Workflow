@@ -1,19 +1,22 @@
 import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { ArrowLeft, Info, Plus, RefreshCw, Trash2 } from "lucide-react"
 import type { InputBinding, JsonValue, NodeManifest, WorkflowDefinition, WorkflowNode } from "@/api/types"
 import { credentialApi, datasetApi } from "@/api/resources"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ConditionBuilder } from "../conditions/ConditionBuilder"
+import { AI_NODE_CAPABILITY, ProviderModelPicker } from "./ProviderModelPicker"
 import { SchemaForm } from "../inspector/SchemaForm"
 import { findManifest } from "../graph"
-import { updateNode, useWorkflowEditorStore } from "../workflowEditorStore"
+import { getNodeDisplayLabel, getNodeGuidance, getNodeNote } from "../nodeGuidance"
+import { removeEdges, removeNodes, updateNode, useWorkflowEditorStore } from "../workflowEditorStore"
 import {
   bindingsToShorthandJson,
   buildBindingOptions,
@@ -35,6 +38,7 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
   const definition = useWorkflowEditorStore((s) => s.definition)
   const selectedNodeId = useWorkflowEditorStore((s) => s.selectedNodeId)
   const mutate = useWorkflowEditorStore((s) => s.mutate)
+  const setSelection = useWorkflowEditorStore((s) => s.setSelection)
   const node = definition?.nodes.find((item) => item.id === selectedNodeId)
   const manifest = node ? findManifest(catalog, node.type) : undefined
   const credentials = useQuery({
@@ -60,11 +64,48 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
     mutate((def) => updateNode(def, node.id, patch))
   }
 
+  const connectedEdges = definition.edges.filter(
+    (edge) => edge.source_node_id === node.id || edge.target_node_id === node.id,
+  )
+
+  const guidance = getNodeGuidance(node.type, manifest)
+  const displayLabel = getNodeDisplayLabel(node.type, node.metadata, manifest)
+  const currentNote = getNodeNote(node.metadata) ?? ""
+  const currentLabelInput = typeof node.metadata?.label === "string" ? node.metadata.label : ""
+
+  const patchMetadata = (key: string, val: string) => {
+    const nextMeta: Record<string, JsonValue> = { ...(node.metadata ?? {}) }
+    if (val.trim()) {
+      nextMeta[key] = val
+    } else {
+      delete nextMeta[key]
+    }
+    patchNode({ metadata: nextMeta })
+  }
+
   return (
     <aside className="flex w-80 flex-col border-l bg-card">
-      <div className="sticky top-0 border-b p-3">
-        <p className="text-sm font-medium">{manifest.display_name}</p>
-        <p className="font-mono text-[10px] text-muted-foreground">{node.id}</p>
+      <div className="sticky top-0 flex items-start justify-between gap-2 border-b p-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{displayLabel}</p>
+          <p className="truncate font-mono text-[10px] text-muted-foreground">
+            {manifest.display_name} · {node.id.slice(0, 8)}
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+          aria-label="Delete node"
+          title="Delete node"
+          onClick={() => {
+            mutate((def) => removeNodes(def, [node.id]))
+            setSelection(null, null)
+          }}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
       </div>
       <Tabs defaultValue="config" className="flex min-h-0 flex-1 flex-col p-3">
         <TabsList>
@@ -74,10 +115,53 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
         </TabsList>
         <ScrollArea className="flex-1">
           <TabsContent value="config">
+            <div className="mb-3 rounded-lg border border-sky-500/25 bg-sky-500/5 p-2.5 text-[11px] leading-relaxed">
+              <p className="flex items-center gap-1.5 font-semibold text-sky-700 dark:text-sky-300">
+                <Info className="size-3.5 shrink-0" />
+                How this node works
+              </p>
+              <p className="mt-1 text-foreground/90">{guidance.summary}</p>
+              {guidance.connectionTip ? (
+                <p className="mt-1.5 text-[10px] text-muted-foreground">
+                  <strong>Wiring tip:</strong> {guidance.connectionTip}
+                </p>
+              ) : null}
+            </div>
+            <div className="mb-3 flex flex-col gap-2 rounded-md border bg-muted/15 p-2.5">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="node-custom-label">Label</Label>
+                <Input
+                  id="node-custom-label"
+                  aria-label="Node label"
+                  placeholder={manifest.display_name}
+                  value={currentLabelInput}
+                  onChange={(event) => patchMetadata("label", event.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="node-custom-note">Note (optional)</Label>
+                <Input
+                  id="node-custom-note"
+                  aria-label="Node note"
+                  placeholder="Short note about this step..."
+                  value={currentNote}
+                  onChange={(event) => patchMetadata("note", event.target.value)}
+                />
+              </div>
+            </div>
+            {AI_NODE_CAPABILITY[node.type] ? (
+              <ProviderModelPicker
+                key={node.id}
+                capability={AI_NODE_CAPABILITY[node.type]}
+                config={node.config}
+                onChange={(config) => patchNode({ config })}
+              />
+            ) : null}
             <SchemaForm
               schema={manifest.config_schema}
               value={node.config}
               onChange={(config) => patchNode({ config })}
+              omitKeys={AI_NODE_CAPABILITY[node.type] ? ["provider", "model", "base_url"] : undefined}
             />
             {node.type === "control.condition@1" ? (
               <div className="mt-3">
@@ -98,7 +182,13 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
                   }
                 >
                   <SelectTrigger aria-label={slot.name}>
-                    <SelectValue placeholder="Select credential" />
+                    <SelectValue
+                      placeholder={
+                        slot.required
+                          ? "Select credential"
+                          : "Use server default (.env)"
+                      }
+                    />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
@@ -148,6 +238,40 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
               bindings={node.input_bindings ?? []}
               onChange={(input_bindings) => patchNode({ input_bindings })}
             />
+            <div className="mt-2 flex flex-col gap-1.5 border-t pt-3">
+              <div className="flex items-center justify-between">
+                <Label>Connected edges</Label>
+                <Badge variant="secondary">{connectedEdges.length}</Badge>
+              </div>
+              {connectedEdges.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No connected edges.</p>
+              ) : (
+                connectedEdges.map((edge) => {
+                  const isOutgoing = edge.source_node_id === node.id
+                  const peerId = isOutgoing ? edge.target_node_id : edge.source_node_id
+                  const peerNode = definition.nodes.find((item) => item.id === peerId)
+                  const peerName = (peerNode ? findManifest(catalog, peerNode.type)?.display_name : undefined) ?? peerId.slice(0, 8)
+                  return (
+                    <div key={edge.id} className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5">
+                      <span className="min-w-0 truncate font-mono text-[10px]">
+                        {isOutgoing ? `${edge.source_port} → ${peerName}.${edge.target_port}` : `${peerName}.${edge.source_port} → ${edge.target_port}`}
+                      </span>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-6 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        aria-label={`Remove edge ${edge.id}`}
+                        title="Remove edge"
+                        onClick={() => mutate((def) => removeEdges(def, [edge.id]))}
+                      >
+                        <Trash2 className="size-3" />
+                      </Button>
+                    </div>
+                  )
+                })
+              )}
+            </div>
           </TabsContent>
           <TabsContent value="io">
             <Label>Input</Label>

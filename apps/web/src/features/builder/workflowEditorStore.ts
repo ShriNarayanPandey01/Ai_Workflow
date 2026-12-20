@@ -142,3 +142,20 @@ export const updateEdge = (
     edges: definition.edges.map((edge) => (edge.id === edgeId ? { ...edge, ...patch } : edge)),
   }
 }
+
+export const removeNodes = (definition: WorkflowDefinition, nodeIds: string[]): WorkflowDefinition => {
+  const idSet = new Set(nodeIds)
+  return {
+    ...definition,
+    nodes: definition.nodes.filter((node) => !idSet.has(node.id)),
+    edges: definition.edges.filter((edge) => !idSet.has(edge.source_node_id) && !idSet.has(edge.target_node_id)),
+  }
+}
+
+export const removeEdges = (definition: WorkflowDefinition, edgeIds: string[]): WorkflowDefinition => {
+  const idSet = new Set(edgeIds)
+  return {
+    ...definition,
+    edges: definition.edges.filter((edge) => !idSet.has(edge.id)),
+  }
+}

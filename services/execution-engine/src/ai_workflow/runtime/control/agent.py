@@ -25,6 +25,7 @@ from ai_workflow.providers.chat import (
     ToolCall,
     ToolDefinition,
 )
+from ai_workflow.providers.registry import ProviderFactory
 from ai_workflow.runtime.engine.invoke import NodeInvoker, RetryingNodeInvoker
 from ai_workflow.runtime.graph.interrupt import WorkflowInterrupt
 from ai_workflow.runtime.graph.keys import RuntimeKeys
@@ -618,11 +619,15 @@ class AgentRuntime:
         *,
         chat_provider: ChatProvider,
         node_invoker: NodeInvoker | None = None,
-        default_base_url: str = "https://zenmux.ai/api/v1",
+        default_base_url: str = "https://api.meta.ai/v1",
+        provider_factory: ProviderFactory | None = None,
+        default_provider_id: str | None = None,
     ) -> None:
         self._chat_provider = chat_provider
         self._invoker = node_invoker or RetryingNodeInvoker()
         self._default_base_url = default_base_url.rstrip("/")
+        self._provider_factory = provider_factory
+        self._default_provider_id = default_provider_id
 
     async def run_cluster(
         self,
@@ -723,9 +728,23 @@ class AgentRuntime:
                 )
 
                 tools = toolbox.llm_definitions()
+                raw_provider_id = agent_node.config.get("provider")
+                effective_provider_id = (
+                    raw_provider_id.strip()
+                    if isinstance(raw_provider_id, str) and raw_provider_id.strip()
+                    else self._default_provider_id
+                )
+                effective_model = (
+                    self._provider_factory.registry.normalize_model(
+                        effective_provider_id,
+                        str(agent_node.config["model"]),
+                    )
+                    if self._provider_factory is not None and effective_provider_id
+                    else str(agent_node.config["model"])
+                )
                 completion = await provider.complete(
                     ChatRequest(
-                        model=str(agent_node.config["model"]),
+                        model=effective_model,
                         messages=[_dict_to_chat_message(m) for m in current.messages],
                         temperature=_optional_float(agent_node.config.get("temperature")),
                         max_output_tokens=_optional_int(
@@ -1015,6 +1034,18 @@ class AgentRuntime:
         credential_resolver: CredentialResolver | None,
         owned_providers: dict[tuple[str, str], OpenAICompatibleChatProvider],
     ) -> ChatProvider:
+        raw_provider_id = agent_node.config.get("provider")
+        provider_id = (
+            raw_provider_id.strip()
+            if isinstance(raw_provider_id, str) and raw_provider_id.strip()
+            else self._default_provider_id
+        )
+        raw_base_url = agent_node.config.get("base_url")
+        override_base_url = (
+            raw_base_url.strip()
+            if isinstance(raw_base_url, str) and raw_base_url.strip()
+            else None
+        )
         if credential_resolver is not None and agent_node.credential_refs:
             slots = list(agent_node.credential_refs.keys()) or ["provider"]
             resolved = await credential_resolver.resolve(
@@ -1025,7 +1056,13 @@ class AgentRuntime:
             )
             api_key = resolved.get("provider")
             if api_key:
-                base_url = str(agent_node.config.get("base_url", self._default_base_url))
+                if self._provider_factory is not None:
+                    return self._provider_factory.get_chat_provider(
+                        provider_id=provider_id,
+                        api_key=api_key,
+                        base_url=override_base_url,
+                    )
+                base_url = override_base_url or self._default_base_url
                 cache_key = (api_key, base_url)
                 if cache_key not in owned_providers:
                     owned_providers[cache_key] = OpenAICompatibleChatProvider(
@@ -1033,6 +1070,11 @@ class AgentRuntime:
                         base_url=base_url,
                     )
                 return owned_providers[cache_key]
+        if self._provider_factory is not None and (provider_id or override_base_url):
+            return self._provider_factory.get_chat_provider(
+                provider_id=provider_id,
+                base_url=override_base_url,
+            )
         return self._chat_provider
 
     async def _invoke_node_tool(

@@ -18,12 +18,14 @@ public interface WorkflowRepository extends JpaRepository<WorkflowEntity, UUID> 
     @Query("select w from WorkflowEntity w where w.id = :id")
     Optional<WorkflowEntity> lockById(@Param("id") UUID id);
 
+    List<WorkflowEntity> findByProjectIdOrderByCreatedAtDescIdDesc(
+            UUID projectId, org.springframework.data.domain.Pageable pageable);
+
     @Query(
             """
             select w from WorkflowEntity w
             where w.projectId = :projectId
-              and (:cursorCreatedAt is null
-                   or w.createdAt < :cursorCreatedAt
+              and (w.createdAt < :cursorCreatedAt
                    or (w.createdAt = :cursorCreatedAt and w.id < :cursorId))
             order by w.createdAt desc, w.id desc
             """)

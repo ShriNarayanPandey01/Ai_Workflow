@@ -14,11 +14,14 @@ public interface ExecutionRepository extends JpaRepository<ExecutionEntity, UUID
 
     Optional<ExecutionEntity> findByProjectIdAndIdempotencyKey(UUID projectId, String idempotencyKey);
 
+    List<ExecutionEntity> findByProjectIdOrderByCreatedAtDescIdDesc(
+            UUID projectId, org.springframework.data.domain.Pageable pageable);
+
     @Query(
             """
             SELECT e FROM ExecutionEntity e
             WHERE e.projectId = :projectId
-              AND (:afterCreatedAt IS NULL OR e.createdAt < :afterCreatedAt
+              AND (e.createdAt < :afterCreatedAt
                 OR (e.createdAt = :afterCreatedAt AND e.id < :afterId))
             ORDER BY e.createdAt DESC, e.id DESC
             """)

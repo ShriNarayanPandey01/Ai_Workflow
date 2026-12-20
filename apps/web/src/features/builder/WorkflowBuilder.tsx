@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   addEdge,
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
   ReactFlow,
@@ -12,6 +13,7 @@ import {
   type Node,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
+import { CheckCircle2, Play, Redo2, Rocket, Save, Sparkles, Trash2, Undo2 } from "lucide-react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useParams } from "react-router-dom"
 import { toast } from "sonner"
@@ -29,13 +31,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
+import { ConnectionDragContext, type ActiveDragSource } from "./canvas/ConnectionDragContext"
 import { NodePalette } from "./canvas/NodePalette"
 import { NodeInspector } from "./inspector/NodeInspector"
 import { ManifestNode, type ManifestNodeData } from "./nodes/ManifestNode"
 import { applyEdgeBindings, findManifest, newNode, portsCompatible } from "./graph"
+import { getNodeDisplayLabel, getNodeNote } from "./nodeGuidance"
 import { localValidate } from "./validation/localValidate"
 import { ValidationPanel } from "./validation/ValidationPanel"
-import { useWorkflowEditorStore } from "./workflowEditorStore"
+import { removeEdges, removeNodes, useWorkflowEditorStore } from "./workflowEditorStore"
 import { RunPanel } from "@/features/runs/RunPanel"
 
 const nodeTypes = { manifest: ManifestNode }
@@ -66,10 +70,12 @@ export const WorkflowBuilder = () => {
   const setConflict = useWorkflowEditorStore((s) => s.setConflict)
   const baseRevision = useWorkflowEditorStore((s) => s.baseRevision)
   const selectedNodeId = useWorkflowEditorStore((s) => s.selectedNodeId)
+  const selectedEdgeId = useWorkflowEditorStore((s) => s.selectedEdgeId)
   const [runId, setRunId] = useState<string | null>(null)
   const [runOpen, setRunOpen] = useState(false)
   const [runInput, setRunInput] = useState("{}")
   const [runExpanded, setRunExpanded] = useState(false)
+  const [activeDrag, setActiveDrag] = useState<ActiveDragSource>(null)
   const [serverErrors, setServerErrors] = useState<ProblemError[]>([])
 
   useEffect(() => {
@@ -127,33 +133,65 @@ export const WorkflowBuilder = () => {
     if (!definition) {
       return []
     }
-    return definition.nodes.map((node) => ({
-      id: node.id,
-      type: "manifest",
-      position: node.position,
-      data: {
-        label: findManifest(catalog, node.type)?.display_name ?? node.type,
-        type: node.type,
-        manifest: findManifest(catalog, node.type),
-        invalid: invalidNodeIds.has(node.id),
-        status: nodeStatusMap.get(node.id),
-      },
-    }))
-  }, [definition, catalog, invalidNodeIds, nodeStatusMap])
+    return definition.nodes.map((node) => {
+      const manifest = findManifest(catalog, node.type)
+      return {
+        id: node.id,
+        type: "manifest",
+        position: node.position,
+        selected: node.id === selectedNodeId,
+        data: {
+          label: getNodeDisplayLabel(node.type, node.metadata, manifest),
+          defaultLabel: manifest?.display_name ?? node.type,
+          note: getNodeNote(node.metadata),
+          type: node.type,
+          manifest,
+          invalid: invalidNodeIds.has(node.id),
+          status: nodeStatusMap.get(node.id),
+        },
+      }
+    })
+  }, [definition, catalog, invalidNodeIds, nodeStatusMap, selectedNodeId])
 
   const rfEdges = useMemo<Edge[]>(() => {
     if (!definition) {
       return []
     }
-    return definition.edges.map((edge) => ({
-      id: edge.id,
-      source: edge.source_node_id,
-      target: edge.target_node_id,
-      sourceHandle: edge.source_port,
-      targetHandle: edge.target_port,
-      label: edge.label ?? edge.condition?.op,
-    }))
-  }, [definition])
+    const runActive =
+      runQuery.data?.status === "RUNNING" ||
+      runQuery.data?.status === "QUEUED" ||
+      runQuery.data?.status === "WAITING"
+    return definition.edges.map((edge) => {
+      const sourceStatus = nodeStatusMap.get(edge.source_node_id)?.toUpperCase()
+      const targetStatus = nodeStatusMap.get(edge.target_node_id)?.toUpperCase()
+      const isFlowing =
+        (runActive && (sourceStatus === "RUNNING" || sourceStatus === "SUCCEEDED")) ||
+        targetStatus === "RUNNING"
+      const stroke =
+        targetStatus === "RUNNING"
+          ? "var(--status-running)"
+          : sourceStatus === "SUCCEEDED"
+            ? "var(--status-succeeded)"
+            : undefined
+      return {
+        id: edge.id,
+        source: edge.source_node_id,
+        target: edge.target_node_id,
+        sourceHandle: edge.source_port,
+        targetHandle: edge.target_port,
+        type: "smoothstep",
+        selected: edge.id === selectedEdgeId,
+        animated: isFlowing,
+        style:
+          edge.id === selectedEdgeId
+            ? { stroke: "var(--destructive)", strokeWidth: 2.8 }
+            : stroke
+              ? { stroke, strokeWidth: 2.2 }
+              : { strokeWidth: 1.75 },
+        label: edge.label ?? edge.condition?.op,
+      }
+    })
+  }, [definition, nodeStatusMap, runQuery.data?.status, selectedEdgeId])
 
   const [nodes, setNodes, onNodesChange] = useNodesState(rfNodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState(rfEdges)
@@ -202,7 +240,11 @@ export const WorkflowBuilder = () => {
       ...def,
       nodes: [
         ...def.nodes,
-        newNode(type, { x: 120 + def.nodes.length * 24, y: 80 }, findManifest(catalog, type)),
+        newNode(
+          type,
+          { x: (def.nodes.length % 5) * 250, y: 40 + Math.floor(def.nodes.length / 5) * 160 },
+          findManifest(catalog, type),
+        ),
       ],
     }))
   }
@@ -315,24 +357,59 @@ export const WorkflowBuilder = () => {
 
   return (
     <div className="-m-6 flex h-[calc(100vh-3rem)] flex-col">
-      <div className="flex items-center justify-between border-b bg-card px-3 py-2">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-medium">{workflowQuery.data?.name ?? "Workflow"}</span>
+      <div className="glass-panel flex items-center justify-between border-b px-4 py-2">
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-7 place-items-center rounded-lg bg-primary/10 text-primary">
+            <Sparkles className="size-3.5" />
+          </span>
+          <span className="text-sm font-semibold tracking-tight">{workflowQuery.data?.name ?? "Workflow"}</span>
           <Badge variant={dirty ? "secondary" : conflict ? "destructive" : "outline"}>
             {conflict ? "Conflict" : dirty ? "Dirty" : "Saved"}
           </Badge>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          {selectedNodeId ? (
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                mutate((def) => removeNodes(def, [selectedNodeId]))
+                setSelection(null, null)
+              }}
+              aria-label="Delete selected node"
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              Delete node
+            </Button>
+          ) : null}
+          {selectedEdgeId ? (
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                mutate((def) => removeEdges(def, [selectedEdgeId]))
+                setSelection(null, null)
+              }}
+              aria-label="Remove selected edge"
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              Remove edge
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={undo} aria-label="Undo">
+            <Undo2 className="mr-1 size-3.5" />
             Undo
           </Button>
           <Button size="sm" variant="ghost" onClick={redo} aria-label="Redo">
+            <Redo2 className="mr-1 size-3.5" />
             Redo
           </Button>
           <Button size="sm" disabled={!dirty} onClick={() => saveMutation.mutate()}>
+            <Save className="mr-1 size-3.5" />
             Save
           </Button>
           <Button size="sm" variant="ghost" onClick={() => validateMutation.mutate()}>
+            <CheckCircle2 className="mr-1 size-3.5" />
             Validate
           </Button>
           <Button
@@ -341,22 +418,31 @@ export const WorkflowBuilder = () => {
             disabled={dirty || allErrors.length > 0}
             onClick={() => publishMutation.mutate()}
           >
+            <Rocket className="mr-1 size-3.5" />
             Publish
           </Button>
           <Button size="sm" variant={dirty ? "outline" : "default"} onClick={() => setRunOpen(true)}>
+            <Play className="mr-1 size-3.5" />
             Run
           </Button>
         </div>
       </div>
       <div className="flex min-h-0 flex-1">
         <NodePalette catalog={catalog} onAdd={handleAddNode} />
-        <div className="relative min-w-0 flex-1">
+        <div className="graph-stage-3d relative min-w-0 flex-1">
           <div className="lg:hidden p-6 text-sm">Open the builder on a desktop viewport to edit the canvas.</div>
-          <div className="hidden h-full lg:block">
+          <div className="relative hidden h-full lg:block">
+            {activeDrag ? (
+              <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-medium text-emerald-700 shadow-sm backdrop-blur-sm dark:text-emerald-300">
+                Drop on a green highlighted port to connect
+              </div>
+            ) : null}
+            <ConnectionDragContext.Provider value={activeDrag}>
             <ReactFlow
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
+              defaultEdgeOptions={{ type: "smoothstep", style: { strokeWidth: 1.75 } }}
               onNodesChange={onNodesChange}
               onNodeDragStop={(_event, node) => {
                 mutate((def) => ({
@@ -377,17 +463,59 @@ export const WorkflowBuilder = () => {
                 handleAddNode(type)
               }}
               onEdgesChange={onEdgesChange}
+              onNodesDelete={(deleted) => {
+                mutate((def) => removeNodes(def, deleted.map((n) => n.id)))
+                setSelection(null, null)
+              }}
+              onEdgesDelete={(deleted) => {
+                mutate((def) => removeEdges(def, deleted.map((e) => e.id)))
+                setSelection(null, null)
+              }}
+              deleteKeyCode={["Backspace", "Delete"]}
               onConnect={handleConnect}
-              onSelectionChange={({ nodes: selected }) => setSelection(selected[0]?.id ?? null)}
+              onConnectStart={(_event, params) => {
+                if (!definition || !params.nodeId || !params.handleId || !params.handleType) {
+                  setActiveDrag(null)
+                  return
+                }
+                const node = definition.nodes.find((n) => n.id === params.nodeId)
+                const manifest = node ? findManifest(catalog, node.type) : undefined
+                const port =
+                  params.handleType === "source"
+                    ? manifest?.outputs.find((p) => p.name === params.handleId)
+                    : manifest?.inputs.find((p) => p.name === params.handleId)
+                setActiveDrag({
+                  nodeId: params.nodeId,
+                  handleId: params.handleId,
+                  handleType: params.handleType,
+                  port,
+                })
+              }}
+              onConnectEnd={() => setActiveDrag(null)}
+              onSelectionChange={({ nodes: selectedNodes, edges: selectedEdges }) =>
+                setSelection(selectedNodes[0]?.id ?? null, selectedEdges[0]?.id ?? null)
+              }
               fitView
               proOptions={{ hideAttribution: true }}
               onPaneContextMenu={(e) => e.preventDefault()}
               aria-label="Workflow canvas"
             >
-              <Background />
-              <MiniMap />
+              <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />
+              <MiniMap
+                pannable
+                zoomable
+                nodeColor={(node) => {
+                  const status = (node.data as ManifestNodeData | undefined)?.status?.toUpperCase()
+                  if (status === "SUCCEEDED") return "var(--status-succeeded)"
+                  if (status === "RUNNING") return "var(--status-running)"
+                  if (status === "WAITING") return "var(--status-waiting)"
+                  if (status === "FAILED") return "var(--status-failed)"
+                  return "var(--primary)"
+                }}
+              />
               <Controls />
             </ReactFlow>
+            </ConnectionDragContext.Provider>
           </div>
         </div>
         <NodeInspector
@@ -396,17 +524,25 @@ export const WorkflowBuilder = () => {
           nodeIo={nodeIoFor(runQuery.data, selectedNodeId)}
         />
       </div>
-      <div className="border-t bg-card" style={{ height: runExpanded ? 240 : 36 }}>
+      <div
+        className="glass-panel border-t transition-all duration-300 ease-out"
+        style={{ height: runExpanded ? 340 : 38 }}
+      >
         <button
           type="button"
-          className="flex h-9 w-full items-center justify-between px-3 text-xs"
+          className="flex h-9 w-full items-center justify-between px-3 text-xs font-medium"
           onClick={() => setRunExpanded((v) => !v)}
         >
-          <span>Run inspector {runId ? `· ${runId.slice(0, 8)}` : ""}</span>
+          <span className="flex items-center gap-2">
+            <span>Run inspector {runId ? `· ${runId.slice(0, 8)}` : ""}</span>
+            {runQuery.data?.status === "WAITING" && runQuery.data?.waitingReason === "HUMAN" ? (
+              <Badge className="bg-amber-500 text-white animate-pulse">Human approval required</Badge>
+            ) : null}
+          </span>
           <span>{runExpanded ? "Collapse" : "Expand"}</span>
         </button>
         {runExpanded ? (
-          <div className="grid h-[204px] grid-cols-2 gap-2">
+          <div className="grid h-[300px] grid-cols-2 gap-2 overflow-hidden">
             <RunPanel projectId={projectId} runId={runId} />
             <ValidationPanel errors={allErrors} onFocus={(nodeId) => setSelection(nodeId ?? null)} />
           </div>

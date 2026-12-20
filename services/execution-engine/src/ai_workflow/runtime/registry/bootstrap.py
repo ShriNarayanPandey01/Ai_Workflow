@@ -8,6 +8,7 @@ from ai_workflow.config.settings import Settings
 from ai_workflow.nodes.action.http_request import HttpRequestNodeExecutor
 from ai_workflow.nodes.ai.agent import AgentNodeExecutor
 from ai_workflow.nodes.ai.chat_model import ChatModelNodeExecutor
+from ai_workflow.nodes.ai.image_generate import ImageGenerateNodeExecutor
 from ai_workflow.nodes.ai.prompt_template import PromptTemplateNodeExecutor
 from ai_workflow.nodes.base import UnimplementedNodeExecutor
 from ai_workflow.nodes.control.collect import CollectNodeExecutor
@@ -22,6 +23,8 @@ from ai_workflow.nodes.human.review import HumanReviewNodeExecutor
 from ai_workflow.nodes.rag.retrieve import RetrieveNodeExecutor
 from ai_workflow.providers.chat import ChatProvider, FakeChatProvider, build_chat_provider
 from ai_workflow.providers.embedding import EmbeddingProvider, build_embedding_provider
+from ai_workflow.providers.image import FakeImageProvider, ImageProvider, build_image_provider
+from ai_workflow.providers.registry import ProviderFactory
 from ai_workflow.rag.retrieve_store import (
     InMemoryRetrieveStore,
     PostgresRetrieveStore,
@@ -50,6 +53,7 @@ def build_runner_registry(
     contracts_root: Path,
     *,
     chat_provider: ChatProvider | None = None,
+    image_provider: ImageProvider | None = None,
     credential_resolver: CredentialResolver | None = None,
     safe_http_client: SafeHttpClient | None = None,
     action_key_store: ActionKeyStore | None = None,
@@ -61,6 +65,19 @@ def build_runner_registry(
     settings: Settings | None = None,
 ) -> RuntimeRegistry:
     """Register all built-in node executors for the workflow runtime."""
+    provider_factory: ProviderFactory | None = None
+    if settings is not None:
+        provider_factory = ProviderFactory(
+            registry=settings.provider_registry(),
+            env_keys=settings.known_api_keys(),
+            fake_llm=settings.fake_llm,
+            fake_image=settings.fake_image,
+            default_chat_provider=settings.chat_routing_provider,
+            default_chat_base_url=settings.chat_base_url_override,
+            default_image_provider=settings.image_provider,
+            default_image_base_url=settings.image_base_url_override,
+        )
+
     if chat_provider is not None:
         provider = chat_provider
     elif settings is not None:
@@ -71,6 +88,17 @@ def build_runner_registry(
         )
     else:
         provider = FakeChatProvider()
+
+    if image_provider is not None:
+        img_provider = image_provider
+    elif settings is not None:
+        img_provider = build_image_provider(
+            fake_image=settings.fake_image,
+            api_key=settings.image_api_key,
+            base_url=settings.image_base_url,
+        )
+    else:
+        img_provider = FakeImageProvider()
 
     resolver = credential_resolver
     if resolver is None and settings is not None:
@@ -139,9 +167,25 @@ def build_runner_registry(
             credential_resolver=resolver,
             default_base_url=settings.chat_base_url
             if settings is not None
-            else "https://zenmux.ai/api/v1",
+            else "https://api.meta.ai/v1",
+            provider_factory=provider_factory,
+            default_provider_id=settings.chat_routing_provider if settings is not None else None,
         ),
         node_type="ai.chat-model@1",
+    )
+    registry.register_node(
+        lambda: ImageGenerateNodeExecutor(
+            provider=img_provider,
+            credential_resolver=resolver,
+            artifact_store=artifact_store,
+            artifact_dir=settings.artifact_dir if settings is not None else None,
+            default_base_url=settings.image_base_url
+            if settings is not None
+            else "https://api.meta.ai/v1",
+            provider_factory=provider_factory,
+            default_provider_id=settings.image_provider if settings is not None else None,
+        ),
+        node_type="ai.image-generate@1",
     )
     registry.register_node(lambda: AgentNodeExecutor(), node_type="ai.agent@1")
     registry.register_node(lambda: HumanApprovalNodeExecutor(), node_type="human.approval@1")

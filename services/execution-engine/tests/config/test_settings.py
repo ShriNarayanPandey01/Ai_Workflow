@@ -176,3 +176,36 @@ def test_build_chat_provider_selection() -> None:
         base_url="https://example.test/v1",
     )
     assert isinstance(provider, OpenAICompatibleChatProvider)
+
+
+def test_meta_and_gemini_provider_settings(
+    valid_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("META_API_KEY", "meta-test-key")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("AIW_CHAT_PROVIDER", "meta")
+    monkeypatch.setenv("AIW_CHAT_MODEL", "muse-ember-1.1")
+    monkeypatch.setenv("AIW_IMAGE_PROVIDER", "meta")
+    monkeypatch.setenv("AIW_IMAGE_MODEL", "muse-image-2.0")
+    monkeypatch.setenv("AIW_FAKE_IMAGE", "true")
+
+    settings = load_settings(env_file=None)
+    assert settings.chat_api_key == "meta-test-key"
+    assert settings.chat_base_url == "https://api.meta.ai/v1"
+    assert settings.chat_model == "muse-ember-1.1"
+    assert settings.image_api_key == "meta-test-key"
+    assert settings.image_base_url == "https://api.meta.ai/v1"
+    assert settings.image_generation_model == "muse-image-2.0"
+    assert settings.embedding_api_key == "google-test-key"
+    assert settings.fake_image is True
+
+    monkeypatch.setenv("AIW_CHAT_PROVIDER", "gemini")
+    monkeypatch.setenv("AIW_CHAT_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("AIW_IMAGE_PROVIDER", "google")
+    gemini_settings = load_settings(env_file=None)
+    assert gemini_settings.chat_api_key == "google-test-key"
+    assert gemini_settings.chat_base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert gemini_settings.chat_model == "gemini-3.5-flash"
+    assert gemini_settings.image_api_key == "google-test-key"

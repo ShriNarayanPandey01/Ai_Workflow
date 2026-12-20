@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-workflow.local/contracts/providers/registry.schema.json",
+  "title": "ProviderRegistry",
+  "description": "Declarative catalog of supported AI providers, API styles, env-key names, capabilities, and curated models.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "providers"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "providers": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/provider" }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "string",
+      "enum": ["chat", "image", "embedding"]
+    },
+    "modelSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "display_name"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "default_max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 128000 }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "display_name",
+        "api_style",
+        "default_base_url",
+        "api_key_envs",
+        "capabilities",
+        "model_format",
+        "models"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "maxLength": 64
+        },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "api_style": {
+          "type": "string",
+          "enum": ["openai_compatible", "gemini_native", "anthropic_native"]
+        },
+        "default_base_url": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "native_base_url": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "api_key_envs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "maxLength": 64
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/capability" }
+        },
+        "model_format": {
+          "type": "string",
+          "enum": ["raw", "zenmux_routed"]
+        },
+        "models": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chat": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/modelSpec" }
+            },
+            "image": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/modelSpec" }
+            },
+            "embedding": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/modelSpec" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

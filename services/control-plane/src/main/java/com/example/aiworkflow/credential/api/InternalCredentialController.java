@@ -8,6 +8,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Internal service-to-service REST endpoint for resolving encrypted credentials during workflow execution.
+ */
 @RestController
 public class InternalCredentialController {
 
@@ -17,6 +20,13 @@ public class InternalCredentialController {
         this.credentials = credentials;
     }
 
+    /**
+     * Decrypts and resolves credential references scoped to an active execution run for the execution engine.
+     *
+     * @param runId unique identifier of the active execution run
+     * @param request payload listing the credential IDs to resolve
+     * @return resolved credential secrets mapped for runtime execution
+     */
     @PostMapping("/internal/v1/executions/{runId}/credentials:resolve")
     public CredentialDtos.ResolveResponse resolve(
             @PathVariable UUID runId, @Valid @RequestBody CredentialDtos.ResolveRequest request) {

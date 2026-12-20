@@ -1,0 +1,117 @@
+{
+  "schema_version": "1.0",
+  "providers": [
+    {
+      "id": "meta",
+      "display_name": "Meta Muse API",
+      "api_style": "openai_compatible",
+      "default_base_url": "https://api.meta.ai/v1",
+      "api_key_envs": ["META_API_KEY"],
+      "capabilities": ["chat", "image"],
+      "model_format": "raw",
+      "models": {
+        "chat": [
+          {
+            "id": "muse-ember-1.1",
+            "display_name": "Muse Ember 1.1",
+            "default_max_output_tokens": 4096
+          },
+          {
+            "id": "muse-spark-1.3",
+            "display_name": "Muse Spark 1.3"
+          },
+          {
+            "id": "muse-wonder-1.0",
+            "display_name": "Muse Wonder 1.0"
+          }
+        ],
+        "image": [
+          {
+            "id": "muse-image-2.0",
+            "display_name": "Muse Image 2.0"
+          },
+          {
+            "id": "muse-image-1.0",
+            "display_name": "Muse Image 1.0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gemini",
+      "display_name": "Google Gemini",
+      "api_style": "openai_compatible",
+      "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "native_base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+      "aliases": ["google"],
+      "capabilities": ["chat", "image", "embedding"],
+      "model_format": "raw",
+      "models": {
+        "chat": [
+          {
+            "id": "gemini-3.5-flash",
+            "display_name": "Gemini 3.5 Flash"
+          }
+        ],
+        "image": [
+          {
+            "id": "gemini-3.1-flash-image",
+            "display_name": "Nano Banana (Gemini 3.1 Flash Image)"
+          },
+          {
+            "id": "gemini-2.5-flash-image",
+            "display_name": "Nano Banana (Gemini 2.5 Flash Image)"
+          }
+        ],
+        "embedding": [
+          {
+            "id": "gemini-embedding-001",
+            "display_name": "Gemini Embedding 001"
+          }
+        ]
+      }
+    },
+    {
+      "id": "openai",
+      "display_name": "OpenAI",
+      "api_style": "openai_compatible",
+      "default_base_url": "https://api.openai.com/v1",
+      "api_key_envs": ["OPENAI_API_KEY"],
+      "capabilities": ["chat", "image"],
+      "model_format": "raw",
+      "models": {
+        "chat": [
+          {
+            "id": "gpt-4o-mini",
+            "display_name": "GPT-4o mini"
+          }
+        ],
+        "image": [
+          {
+            "id": "gpt-image-1",
+            "display_name": "GPT Image 1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "zenmux",
+      "display_name": "ZenMux / DeepSeek Router",
+      "api_style": "openai_compatible",
+      "default_base_url": "https://zenmux.ai/api/v1",
+      "api_key_envs": ["ZENMUX_API_KEY", "ZENMUSK_API_KEY", "AIW_DEEPSEEK_API_KEY"],
+      "aliases": ["zenmusk", "deepseek"],
+      "capabilities": ["chat"],
+      "model_format": "zenmux_routed",
+      "models": {
+        "chat": [
+          {
+            "id": "deepseek/deepseek-v4-pro",
+            "display_name": "DeepSeek V4 Pro"
+          }
+        ]
+      }
+    }
+  ]
+}

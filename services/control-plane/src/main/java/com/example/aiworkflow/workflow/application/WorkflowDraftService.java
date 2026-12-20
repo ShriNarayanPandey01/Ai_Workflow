@@ -78,11 +78,10 @@ public class WorkflowDraftService {
         projects.requireMember(userId, projectId);
         int capped = Math.min(Math.max(limit, 1), 100);
         Cursors.Key key = cursor == null ? null : Cursors.decode(cursor);
-        List<WorkflowEntity> rows = workflows.listPage(
-                projectId,
-                key == null ? null : key.createdAt(),
-                key == null ? null : key.id(),
-                org.springframework.data.domain.PageRequest.of(0, capped + 1));
+        var pageable = org.springframework.data.domain.PageRequest.of(0, capped + 1);
+        List<WorkflowEntity> rows = key == null
+                ? workflows.findByProjectIdOrderByCreatedAtDescIdDesc(projectId, pageable)
+                : workflows.listPage(projectId, key.createdAt(), key.id(), pageable);
         List<WorkflowEntity> page = rows.size() > capped ? rows.subList(0, capped) : rows;
         String next = rows.size() > capped
                 ? Cursors.encode(page.getLast().getCreatedAt(), page.getLast().getId())

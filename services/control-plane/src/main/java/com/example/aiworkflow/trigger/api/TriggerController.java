@@ -16,6 +16,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST endpoints for managing automated workflow triggers (schedules and webhooks) on a workflow.
+ */
 @RestController
 @RequestMapping("/api/v1/projects/{projectId}/workflows/{workflowId}/triggers")
 public class TriggerController {
@@ -28,11 +31,26 @@ public class TriggerController {
         this.currentUser = currentUser;
     }
 
+    /**
+     * Lists all triggers configured for a workflow.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @return list of trigger definitions
+     */
     @GetMapping
     public List<TriggerDtos.TriggerResponse> list(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return triggers.list(currentUser.requireUserId(), projectId, workflowId);
     }
 
+    /**
+     * Creates a new schedule or webhook trigger for a workflow.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @param request trigger configuration payload
+     * @return newly created trigger representation
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public TriggerDtos.TriggerResponse create(
@@ -42,6 +60,15 @@ public class TriggerController {
         return triggers.create(currentUser.requireUserId(), projectId, workflowId, request);
     }
 
+    /**
+     * Partially updates an existing trigger (such as enabling/disabling or updating its schedule).
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @param triggerId unique identifier of the trigger
+     * @param request partial update payload
+     * @return updated trigger representation
+     */
     @PatchMapping("/{triggerId}")
     public TriggerDtos.TriggerResponse patch(
             @PathVariable UUID projectId,
@@ -51,6 +78,13 @@ public class TriggerController {
         return triggers.patch(currentUser.requireUserId(), projectId, workflowId, triggerId, request);
     }
 
+    /**
+     * Deletes a trigger and unschedules any associated Quartz jobs.
+     *
+     * @param projectId unique identifier of the project
+     * @param workflowId unique identifier of the workflow
+     * @param triggerId unique identifier of the trigger to delete
+     */
     @DeleteMapping("/{triggerId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(

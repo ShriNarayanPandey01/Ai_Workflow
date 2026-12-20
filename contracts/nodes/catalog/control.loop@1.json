@@ -27,7 +27,14 @@
       "direction": "output",
       "required": true,
       "cardinality": "single",
-      "schema": { "type": "object" }
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "limit_reached": { "type": "boolean" },
+          "iterations": { "type": "integer", "minimum": 0 }
+        }
+      }
     }
   ],
   "config_schema": {

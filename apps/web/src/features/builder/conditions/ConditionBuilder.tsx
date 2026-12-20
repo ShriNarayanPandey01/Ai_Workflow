@@ -133,13 +133,15 @@ const OperandEditor = ({
       <Input
         className="font-mono"
         value={value.kind === "path" ? value.value : String(value.value ?? "")}
-        onChange={(event) =>
-          onChange(
-            value.kind === "path"
-              ? { kind: "path", value: event.target.value }
-              : { kind: "literal", value: event.target.value },
-          )
-        }
+        onChange={(event) => {
+          const raw = event.target.value
+          if (value.kind === "path") {
+            onChange({ kind: "path", value: raw })
+            return
+          }
+          const parsed = /^-?\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw.trim()) : raw
+          onChange({ kind: "literal", value: parsed })
+        }}
       />
     </div>
   )

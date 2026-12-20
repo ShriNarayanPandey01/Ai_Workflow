@@ -1,0 +1,103 @@
+{
+  "type": "ai.image-generate@1",
+  "display_name": "Image Generate",
+  "description": "Generates an image from a text prompt using Meta Muse Image 2.0 (OpenAI-compatible /images/generations).",
+  "category": "ai",
+  "execution_owner": "execution-engine",
+  "inputs": [
+    {
+      "name": "prompt",
+      "direction": "input",
+      "required": true,
+      "cardinality": "single",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "prompt": { "type": "string" }
+        }
+      },
+      "default_bindings": [
+        {
+          "target_path": "/text",
+          "match": {
+            "source_ports": ["text", "response", "value"],
+            "source_paths": ["/text", "/response/text", "/prompt"]
+          }
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "image",
+      "direction": "output",
+      "required": true,
+      "cardinality": "single",
+      "schema": {
+        "type": "object",
+        "required": ["artifact_ref", "content_type", "model"],
+        "properties": {
+          "artifact_ref": { "type": "string" },
+          "content_type": { "type": "string" },
+          "output_format": { "type": "string" },
+          "size": { "type": "string" },
+          "model": { "type": "string" },
+          "byte_length": { "type": "integer" },
+          "prompt": { "type": "string" }
+        }
+      }
+    }
+  ],
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["model"],
+    "properties": {
+      "provider": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "model": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "default": "muse-image-2.0"
+      },
+      "base_url": { "type": "string", "maxLength": 512 },
+      "size": {
+        "type": "string",
+        "default": "1024x1024"
+      },
+      "timeout_seconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 600,
+        "default": 120
+      }
+    }
+  },
+  "credential_slots": [
+    {
+      "name": "provider",
+      "credential_type": "openai_compatible",
+      "required": false,
+      "description": "Optional API credential override; defaults to META_API_KEY."
+    }
+  ],
+  "resource_slots": [],
+  "capabilities": {
+    "retryable": true,
+    "cancellable": true,
+    "side_effecting": false,
+    "execution_mode": "inline",
+    "emits_progress": false,
+    "resumable": false
+  },
+  "ui": {
+    "icon": "image",
+    "color_token": "ai",
+    "inspector": null
+  }
+}

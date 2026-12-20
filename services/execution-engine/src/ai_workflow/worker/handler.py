@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -20,8 +20,10 @@ from ai_workflow.messaging.envelope import (
     ExecutionSubject,
     MessageEnvelope,
     ParsedExecutionCancel,
+    ParsedExecutionPause,
     ParsedExecutionResume,
     ParsedExecutionStart,
+    ParsedExecutionUnpause,
 )
 from ai_workflow.messaging.inbox import ClaimResult, PostgresInbox
 from ai_workflow.messaging.publisher import EventPublisher, PublisherHooks
@@ -29,6 +31,7 @@ from ai_workflow.providers.chat import build_chat_provider
 from ai_workflow.runtime.cancel import CancelRegistry
 from ai_workflow.runtime.control.agent import AgentRuntime
 from ai_workflow.runtime.engine.engine import (
+    _MANUAL_PAUSE_KEY,
     ResumeValidationError,
     WorkflowRunCancelled,
     WorkflowRunCompleted,
@@ -41,6 +44,7 @@ from ai_workflow.runtime.engine.engine import (
     run_workflow,
 )
 from ai_workflow.runtime.graph.scheduler import DEFINITION_KEY, clear_interrupt, get_interrupt
+from ai_workflow.runtime.pause import PauseRegistry
 from ai_workflow.runtime.persistence.action_keys import PostgresActionKeyStore
 from ai_workflow.runtime.persistence.checkpoint import DEFINITION_HASH_KEY, PostgresCheckpointer
 from ai_workflow.runtime.persistence.definition_store import PostgresDefinitionStore
@@ -97,7 +101,11 @@ async def _publish_outcome(
 ) -> None:
     """Publish the terminal or waiting event that matches a workflow run outcome."""
     if isinstance(outcome, WorkflowRunPaused):
-        raise RuntimeError("Manual pause outcomes are not yet wired to worker events")
+        await publisher.publish_execution_paused(
+            pause_id=outcome.pause_id,
+            revision=outcome.revision,
+        )
+        return
     if isinstance(outcome, WorkflowRunWaiting):
         await publisher.publish_execution_waiting(
             waiting_reason=outcome.waiting_reason,
@@ -133,6 +141,7 @@ class ExecutionCommandHandler:
         channel: aio_pika.abc.AbstractChannel,
         registry: RuntimeRegistry,
         cancel_registry: CancelRegistry,
+        pause_registry: PauseRegistry | None = None,
         credential_resolver: CredentialResolver | None = None,
         lease_store: RunLeaseStore | None = None,
         definition_store: PostgresDefinitionStore | None = None,
@@ -144,6 +153,7 @@ class ExecutionCommandHandler:
         self._channel = channel
         self._registry = registry
         self._cancel_registry = cancel_registry
+        self._pause_registry = pause_registry or PauseRegistry()
         self._inbox = PostgresInbox(
             pool,
             stale_after=timedelta(seconds=settings.max_run_seconds + 60),
@@ -152,6 +162,18 @@ class ExecutionCommandHandler:
         self._leases = lease_store
         self._definitions = definition_store
         self._http_client = http_client
+        from ai_workflow.providers.registry import ProviderFactory
+
+        provider_factory = ProviderFactory(
+            registry=settings.provider_registry(),
+            env_keys=settings.known_api_keys(),
+            fake_llm=settings.fake_llm,
+            fake_image=settings.fake_image,
+            default_chat_provider=settings.chat_routing_provider,
+            default_chat_base_url=settings.chat_base_url_override,
+            default_image_provider=settings.image_provider,
+            default_image_base_url=settings.image_base_url_override,
+        )
         self._agent_runtime = AgentRuntime(
             chat_provider=build_chat_provider(
                 fake_llm=settings.fake_llm,
@@ -159,6 +181,8 @@ class ExecutionCommandHandler:
                 base_url=settings.chat_base_url,
             ),
             default_base_url=settings.chat_base_url,
+            provider_factory=provider_factory,
+            default_provider_id=settings.chat_routing_provider,
         )
         if credential_resolver is not None:
             self._credential_resolver = credential_resolver
@@ -195,6 +219,12 @@ class ExecutionCommandHandler:
             return
         if message_type == "execution.cancel":
             await self._handle_cancel(raw)
+            return
+        if message_type == "execution.pause":
+            await self._handle_pause(raw)
+            return
+        if message_type == "execution.unpause":
+            await self._handle_unpause(raw)
             return
         if message_type in {"task.completed", "task.failed"}:
             await self._handle_task_result(raw)
@@ -289,6 +319,7 @@ class ExecutionCommandHandler:
                 "max_node_executions_cap": self._settings.max_node_executions,
                 "max_parallel_nodes_cap": self._settings.max_parallel_nodes,
                 "cancel_registry": self._cancel_registry,
+                "pause_registry": self._pause_registry,
                 "credential_resolver": self._credential_resolver,
                 "task_dispatcher": dispatcher,
                 "definition_store": self._definitions,
@@ -417,6 +448,7 @@ class ExecutionCommandHandler:
                 max_node_executions_cap=self._settings.max_node_executions,
                 max_parallel_nodes_cap=self._settings.max_parallel_nodes,
                 cancel_registry=self._cancel_registry,
+                pause_registry=self._pause_registry,
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
@@ -507,6 +539,176 @@ class ExecutionCommandHandler:
 
         await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
 
+
+    async def _handle_pause(self, raw: dict[str, Any]) -> None:
+        """Handle ``execution.pause``: record pause intent and pause waiting runs."""
+        self._envelope_validator.validate(raw, source="execution.pause")
+        parsed = ParsedExecutionPause.from_document(raw)
+        if parsed.envelope.message_type != "execution.pause":
+            msg = f"Unexpected message type: {parsed.envelope.message_type}"
+            raise EnvelopeValidationError(msg)
+
+        claim = await self._inbox.claim(
+            message_id=parsed.envelope.message_id,
+            run_id=parsed.subject.run_id,
+            message_type=parsed.envelope.message_type,
+        )
+        if claim is ClaimResult.DUPLICATE_COMPLETED:
+            return
+        if claim is ClaimResult.DUPLICATE_IN_FLIGHT:
+            msg = f"Message {parsed.envelope.message_id} is still processing"
+            raise MessageInFlightError(msg)
+
+        applied = await self._pause_registry.apply(
+            parsed.subject.run_id,
+            pause_id=parsed.payload.pause_id,
+            revision=parsed.payload.revision,
+            requested=True,
+        )
+        if applied:
+            checkpointer = PostgresCheckpointer(self._pool)
+            state = await checkpointer.load(thread_id=parsed.subject.run_id)
+            if state is not None and get_interrupt(state) is not None:
+                state.runtime[_MANUAL_PAUSE_KEY] = {
+                    "pause_id": str(parsed.payload.pause_id),
+                    "revision": parsed.payload.revision,
+                    "paused_at": datetime.now(UTC).isoformat(),
+                }
+                await checkpointer.save(thread_id=parsed.subject.run_id, state=state)
+                publisher = EventPublisher(
+                    pool=self._pool,
+                    channel=self._channel,
+                    source_envelope=parsed.envelope,
+                    subject=parsed.subject,
+                )
+                await publisher.publish_execution_paused(
+                    pause_id=parsed.payload.pause_id,
+                    revision=parsed.payload.revision,
+                )
+
+        await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+
+    async def _handle_unpause(self, raw: dict[str, Any]) -> None:
+        """Handle ``execution.unpause``: clear pause intent and continue from checkpoint."""
+        self._envelope_validator.validate(raw, source="execution.unpause")
+        parsed = ParsedExecutionUnpause.from_document(raw)
+        if parsed.envelope.message_type != "execution.unpause":
+            msg = f"Unexpected message type: {parsed.envelope.message_type}"
+            raise EnvelopeValidationError(msg)
+
+        claim = await self._inbox.claim(
+            message_id=parsed.envelope.message_id,
+            run_id=parsed.subject.run_id,
+            message_type=parsed.envelope.message_type,
+        )
+        if claim is ClaimResult.DUPLICATE_COMPLETED:
+            return
+        if claim is ClaimResult.DUPLICATE_IN_FLIGHT:
+            msg = f"Message {parsed.envelope.message_id} is still processing"
+            raise MessageInFlightError(msg)
+
+        applied = await self._pause_registry.apply(
+            parsed.subject.run_id,
+            pause_id=parsed.payload.pause_id,
+            revision=parsed.payload.revision,
+            requested=False,
+        )
+        if not applied:
+            await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+            return
+
+        publisher = EventPublisher(
+            pool=self._pool,
+            channel=self._channel,
+            source_envelope=parsed.envelope,
+            subject=parsed.subject,
+        )
+        await publisher.publish_execution_unpaused(
+            pause_id=parsed.payload.pause_id,
+            revision=parsed.payload.revision,
+        )
+
+        checkpointer = PostgresCheckpointer(self._pool)
+        state = await checkpointer.load(thread_id=parsed.subject.run_id)
+        if state is not None and isinstance(state.runtime.get(_MANUAL_PAUSE_KEY), dict):
+            if get_interrupt(state) is not None:
+                del state.runtime[_MANUAL_PAUSE_KEY]
+                await checkpointer.save(thread_id=parsed.subject.run_id, state=state)
+                await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+                return
+
+            definition = await self._load_definition_from_checkpoint(
+                checkpointer,
+                parsed.subject.run_id,
+            )
+            if definition is None:
+                await publisher.publish_execution_failed(
+                    code="UNPAUSE_FAILED",
+                    message="No definition found for unpause",
+                )
+                await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                return
+
+            dispatcher = RabbitTaskDispatcher(
+                channel=self._channel,
+                source_envelope=parsed.envelope,
+                subject=parsed.subject,
+            )
+            lease_acquired = False
+            try:
+                await self._acquire_lease(parsed.subject.run_id)
+                lease_acquired = True
+                outcome = await continue_workflow_from_checkpoint(
+                    definition,
+                    run_id=parsed.subject.run_id,
+                    registry=self._registry,
+                    checkpointer=checkpointer,
+                    hooks=PublisherHooks(publisher),
+                    contracts_root=self._settings.contracts_root,
+                    max_payload_bytes=self._settings.max_payload_bytes,
+                    max_loop_iterations=self._settings.max_loop_iterations,
+                    max_fan_out_items=self._settings.max_fan_out_items,
+                    max_node_executions_cap=self._settings.max_node_executions,
+                    max_parallel_nodes_cap=self._settings.max_parallel_nodes,
+                    cancel_registry=self._cancel_registry,
+                    pause_registry=self._pause_registry,
+                    credential_resolver=self._credential_resolver,
+                    task_dispatcher=dispatcher,
+                    definition_store=self._definitions,
+                    agent_runtime=self._agent_runtime,
+                )
+            except LeaseError:
+                await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                raise
+            except WorkflowRunTimedOut as exc:
+                if lease_acquired:
+                    await self._release_lease(parsed.subject.run_id)
+                    lease_acquired = False
+                await publisher.publish_execution_failed(
+                    code="TIMED_OUT",
+                    message=str(exc),
+                    status="TIMED_OUT",
+                )
+                await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                return
+            except WorkflowRunError as exc:
+                if lease_acquired:
+                    await self._release_lease(parsed.subject.run_id)
+                    lease_acquired = False
+                await publisher.publish_execution_failed(
+                    code="WORKFLOW_RUN_FAILED",
+                    message=str(exc),
+                )
+                await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+                return
+            finally:
+                if lease_acquired:
+                    await self._release_lease(parsed.subject.run_id)
+
+            await _publish_outcome(publisher, outcome)
+            await self._cancel_registry.clear(parsed.subject.run_id)
+
+        await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
 
     async def _handle_task_result(self, raw: dict[str, Any]) -> None:
         """Resume a waiting parent run from task.completed / task.failed events."""
@@ -607,6 +809,7 @@ class ExecutionCommandHandler:
                 max_node_executions_cap=self._settings.max_node_executions,
                 max_parallel_nodes_cap=self._settings.max_parallel_nodes,
                 cancel_registry=self._cancel_registry,
+                pause_registry=self._pause_registry,
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
@@ -669,6 +872,7 @@ def build_execution_handler(
     pool: asyncpg.Pool,
     channel: aio_pika.abc.AbstractChannel,
     cancel_registry: CancelRegistry | None = None,
+    pause_registry: PauseRegistry | None = None,
     registry: RuntimeRegistry | None = None,
     credential_resolver: CredentialResolver | None = None,
 ) -> ExecutionCommandHandler:
@@ -695,6 +899,7 @@ def build_execution_handler(
         channel=channel,
         registry=built_registry,
         cancel_registry=cancel_registry or CancelRegistry(),
+        pause_registry=pause_registry or PauseRegistry(pool),
         credential_resolver=credential_resolver,
         lease_store=RunLeaseStore(pool),
         definition_store=PostgresDefinitionStore(pool),
