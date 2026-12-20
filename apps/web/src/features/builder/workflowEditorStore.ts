@@ -163,9 +163,15 @@ export const removeNodes = (definition: WorkflowDefinition, nodeIds: string[]): 
 
 export const removeEdges = (definition: WorkflowDefinition, edgeIds: string[]): WorkflowDefinition => {
   const idSet = new Set(edgeIds)
+  const remainingEdges = definition.edges.filter((edge) => !idSet.has(edge.id))
+  const remainingKeys = new Set(
+    remainingEdges.map((e) => `${e.target_node_id}|${e.target_port}|${e.source_node_id}|${e.source_port}`),
+  )
   const removed = definition.edges.filter((edge) => idSet.has(edge.id))
   const removedKeys = new Set(
-    removed.map((e) => `${e.target_node_id}|${e.target_port}|${e.source_node_id}|${e.source_port}`),
+    removed
+      .map((e) => `${e.target_node_id}|${e.target_port}|${e.source_node_id}|${e.source_port}`)
+      .filter((key) => !remainingKeys.has(key)),
   )
   return {
     ...definition,
@@ -179,6 +185,6 @@ export const removeEdges = (definition: WorkflowDefinition, edgeIds: string[]): 
           }
         : node,
     ),
-    edges: definition.edges.filter((edge) => !idSet.has(edge.id)),
+    edges: remainingEdges,
   }
 }
