@@ -10,4 +10,6 @@ public interface NodeExecutionRepository extends JpaRepository<NodeExecutionEnti
     List<NodeExecutionEntity> findByExecutionIdOrderByStartedAtAsc(UUID executionId);
 
     Optional<NodeExecutionEntity> findByExecutionIdAndNodeIdAndAttempt(UUID executionId, UUID nodeId, int attempt);
+
+    List<NodeExecutionEntity> findByGateState(String gateState);
 }

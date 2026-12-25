@@ -74,6 +74,37 @@ class ExecutionPauseControlPayload(BaseModel):
     requested_by: UUID
 
 
+class ExecutionNodeGateSetPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gate_id: UUID
+    node_id: UUID
+    revision: int
+    hold: bool
+    requested_by: UUID
+
+
+class ExecutionNodeGateApprovePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gate_id: UUID
+    node_id: UUID
+    revision: int
+    selected_version: int | None = None
+    edited_output: dict[str, JsonValue] | None = None
+    requested_by: UUID
+
+
+class ExecutionNodeGateRegeneratePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gate_id: UUID
+    node_id: UUID
+    revision: int
+    feedback: str
+    requested_by: UUID
+
+
 class MessageEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -185,6 +216,48 @@ class ParsedExecutionUnpause:
     def from_document(cls, data: dict[str, Any]) -> ParsedExecutionUnpause:
         envelope = MessageEnvelope.model_validate(data)
         payload = ExecutionPauseControlPayload.model_validate(envelope.payload)
+        subject = ExecutionSubject.model_validate(envelope.subject)
+        return cls(envelope=envelope, payload=payload, subject=subject)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedExecutionNodeGateSet:
+    envelope: MessageEnvelope
+    payload: ExecutionNodeGateSetPayload
+    subject: ExecutionSubject
+
+    @classmethod
+    def from_document(cls, data: dict[str, Any]) -> ParsedExecutionNodeGateSet:
+        envelope = MessageEnvelope.model_validate(data)
+        payload = ExecutionNodeGateSetPayload.model_validate(envelope.payload)
+        subject = ExecutionSubject.model_validate(envelope.subject)
+        return cls(envelope=envelope, payload=payload, subject=subject)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedExecutionNodeGateApprove:
+    envelope: MessageEnvelope
+    payload: ExecutionNodeGateApprovePayload
+    subject: ExecutionSubject
+
+    @classmethod
+    def from_document(cls, data: dict[str, Any]) -> ParsedExecutionNodeGateApprove:
+        envelope = MessageEnvelope.model_validate(data)
+        payload = ExecutionNodeGateApprovePayload.model_validate(envelope.payload)
+        subject = ExecutionSubject.model_validate(envelope.subject)
+        return cls(envelope=envelope, payload=payload, subject=subject)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedExecutionNodeGateRegenerate:
+    envelope: MessageEnvelope
+    payload: ExecutionNodeGateRegeneratePayload
+    subject: ExecutionSubject
+
+    @classmethod
+    def from_document(cls, data: dict[str, Any]) -> ParsedExecutionNodeGateRegenerate:
+        envelope = MessageEnvelope.model_validate(data)
+        payload = ExecutionNodeGateRegeneratePayload.model_validate(envelope.payload)
         subject = ExecutionSubject.model_validate(envelope.subject)
         return cls(envelope=envelope, payload=payload, subject=subject)
 

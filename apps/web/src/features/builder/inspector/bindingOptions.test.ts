@@ -9,7 +9,13 @@ import type {
 import {
   bindingsToShorthandJson,
   buildBindingOptions,
+  detectMultiSourcePorts,
+  disambiguatePromptPills,
+  ensureUniqueBindingForPill,
   enumerateSchemaFields,
+  extractPromptPills,
+  formatSamplePreview,
+  inferFieldsFromOutput,
   isValidJsonPointer,
   parseBindingJson,
   pointerSuffix,
@@ -345,5 +351,289 @@ describe("parseBindingJson and bindingsToShorthandJson", () => {
     expect(bindings).toHaveLength(0)
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain("could not be resolved")
+  })
+})
+
+describe("Phase 2 binding options enhancements", () => {
+  it("uses custom metadata.label in sourceNodeLabel and shorthand labels", () => {
+    const source: WorkflowNode = {
+      id: "source-1",
+      type: "ai.chat-model@1",
+      position: { x: 0, y: 0 },
+      config: {},
+      metadata: { label: "Idea Generator" },
+    }
+    const target = node("target-1", "human.review@1")
+    const workflow = definition(
+      [source, target],
+      [
+        {
+          id: "edge-1",
+          source_node_id: source.id,
+          source_port: "response",
+          target_node_id: target.id,
+          target_port: "value",
+        },
+      ],
+    )
+    const catalog = [
+      manifest("ai.chat-model@1", [], [port("response", "output", { type: "object" })], "Chat Model"),
+      manifest("human.review@1", [port("value", "input", { type: "object" })], [], "Human Review"),
+    ]
+
+    const options = buildBindingOptions(workflow, catalog, target.id)
+    expect(options.sources[0]?.sourceNodeLabel).toBe("Idea Generator")
+    expect(options.sources[0]?.label).toBe("Idea Generator.output.response")
+  })
+
+  it("infers fields from runtime output with escaping and maxDepth", () => {
+    expect(inferFieldsFromOutput("not-an-object")).toEqual([])
+    expect(inferFieldsFromOutput(["a", "b"])).toEqual([])
+    expect(inferFieldsFromOutput(null)).toEqual([])
+
+    const inferred = inferFieldsFromOutput(
+      {
+        title: "Hello",
+        nested: {
+          "a/b": 42,
+          deeper: {
+            leaf: true,
+            tooDeep: { ignored: "yes" },
+          },
+        },
+      },
+      3,
+    )
+
+    expect(inferred.map((f) => [f.path, f.type])).toEqual([
+      ["/title", "string"],
+      ["/nested", "object"],
+      ["/nested/a~1b", "integer"],
+      ["/nested/deeper", "object"],
+      ["/nested/deeper/leaf", "boolean"],
+      ["/nested/deeper/tooDeep", "object"],
+    ])
+  })
+
+  it("unwraps control.loop@1 done.value output and attaches sample values and inferred fields", () => {
+    const loopNode = node("loop-1", "control.loop@1")
+    const promptNode = node("prompt-1", "ai.prompt-template@1")
+    const workflow = definition(
+      [loopNode, promptNode],
+      [
+        {
+          id: "edge-loop-done",
+          source_node_id: loopNode.id,
+          source_port: "done",
+          target_node_id: promptNode.id,
+          target_port: "variables",
+        },
+      ],
+    )
+    const catalog = [
+      manifest("control.loop@1", [], [port("done", "output", { type: "object" })], "Loop"),
+      manifest("ai.prompt-template@1", [port("variables", "input", { type: "object" })], [], "Prompt Template"),
+    ]
+    const upstreamOutputs = {
+      "loop-1": {
+        done: {
+          iterations: 2,
+          value: {
+            idea: "Top 10 TypeScript Tricks",
+            approved: true,
+            tags: ["ts", "dev"],
+          },
+        },
+      },
+    }
+
+    const options = buildBindingOptions(workflow, catalog, promptNode.id, upstreamOutputs)
+    expect(options.sources.map((s) => [s.path, s.inferred, s.type, s.sampleValue])).toEqual([
+      ["/", undefined, "object", { idea: "Top 10 TypeScript Tricks", approved: true, tags: ["ts", "dev"] }],
+      ["/idea", true, "string", "Top 10 TypeScript Tricks"],
+      ["/approved", true, "boolean", true],
+      ["/tags", true, "array", ["ts", "dev"]],
+    ])
+  })
+
+  it("does not duplicate schema-declared fields when inferring from runtime output", () => {
+    const inputNode = node("input-1", "data.input@1")
+    const promptNode = node("prompt-1", "ai.prompt-template@1")
+    const workflow = definition(
+      [inputNode, promptNode],
+      [
+        {
+          id: "edge-1",
+          source_node_id: inputNode.id,
+          source_port: "value",
+          target_node_id: promptNode.id,
+          target_port: "variables",
+        },
+      ],
+    )
+    const catalog = [
+      manifest("data.input@1", [], [port("value", "output", { type: "object" })], "Input"),
+      manifest("ai.prompt-template@1", [port("variables", "input", { type: "object" })], [], "Prompt Template"),
+    ]
+
+    const options = buildBindingOptions(workflow, catalog, promptNode.id, {
+      "input-1": { value: { query: "robots", extra: 99 } },
+    })
+
+    const queryMatches = options.sources.filter((s) => s.path === "/query")
+    expect(queryMatches).toHaveLength(1)
+    expect(queryMatches[0]?.inferred).toBeUndefined()
+    expect(queryMatches[0]?.sampleValue).toBe("robots")
+
+    const extraMatches = options.sources.filter((s) => s.path === "/extra")
+    expect(extraMatches).toHaveLength(1)
+    expect(extraMatches[0]?.inferred).toBe(true)
+    expect(extraMatches[0]?.sampleValue).toBe(99)
+  })
+
+  it("extracts prompt data pills excluding root and non-identifier keys", () => {
+    const inputNode = node("input-1", "data.input@1")
+    const promptNode = node("prompt-1", "ai.prompt-template@1")
+    const workflow = definition(
+      [inputNode, promptNode],
+      [
+        {
+          id: "edge-1",
+          source_node_id: inputNode.id,
+          source_port: "value",
+          target_node_id: promptNode.id,
+          target_port: "variables",
+        },
+      ],
+    )
+    const catalog = [
+      manifest("data.input@1", [], [port("value", "output", { type: "object" })], "Input"),
+      manifest("ai.prompt-template@1", [port("variables", "input", { type: "object" })], [], "Prompt Template"),
+    ]
+
+    const options = buildBindingOptions(workflow, catalog, promptNode.id, {
+      "input-1": {
+        value: {
+          query: "AI workflows",
+          meta: { tone: "friendly" },
+          "invalid-key": "skip",
+          tags: ["a", "b"],
+        },
+      },
+    })
+
+    const pills = extractPromptPills(options)
+    expect(pills.map((p) => [p.name, p.scalar, p.samplePreview, p.inferred])).toEqual([
+      ["query", true, '"AI workflows"', undefined],
+      ["attempts", true, undefined, undefined],
+      ["meta", false, "{1 key}", true],
+      ["tone", true, '"friendly"', true],
+      ["tags", false, "[2 items]", true],
+    ])
+  })
+
+  it("formats sample previews concisely", () => {
+    expect(formatSamplePreview(undefined)).toBeUndefined()
+    expect(formatSamplePreview(null)).toBe("null")
+    expect(formatSamplePreview(true)).toBe("true")
+    expect(formatSamplePreview(7)).toBe("7")
+    expect(formatSamplePreview("a".repeat(40))).toBe(`"${"a".repeat(35)}…"`)
+    expect(formatSamplePreview([1])).toBe("[1 item]")
+    expect(formatSamplePreview([1, 2])).toBe("[2 items]")
+    expect(formatSamplePreview({ a: 1, b: 2 })).toBe("{2 keys}")
+  })
+})
+
+describe("Phase 1 multi-source binding helpers", () => {
+  it("detects non-accumulating ports with 2+ incoming edges and ignores multiple-cardinality ports", () => {
+    const src1: WorkflowNode = {
+      id: "s1",
+      type: "ai.chat-model@1",
+      position: { x: 0, y: 0 },
+      config: {},
+      metadata: { label: "Idea Gen" },
+    }
+    const src2: WorkflowNode = {
+      id: "s2",
+      type: "ai.chat-model@1",
+      position: { x: 0, y: 100 },
+      config: {},
+      metadata: { label: "Research" },
+    }
+    const target = node("t1", "ai.chat-model@1")
+    const catalog = [
+      manifest(
+        "ai.chat-model@1",
+        [
+          { ...port("prompt", "input", { type: "object" }), cardinality: "single" },
+          { ...port("extra", "input", { type: "object" }), cardinality: "multiple" },
+        ],
+        [port("response", "output", { type: "object", properties: { text: { type: "string" } } })],
+        "Chat Model",
+      ),
+    ]
+    const wf = definition(
+      [src1, src2, target],
+      [
+        { id: "e1", source_node_id: "s1", source_port: "response", target_node_id: "t1", target_port: "prompt" },
+        { id: "e2", source_node_id: "s2", source_port: "response", target_node_id: "t1", target_port: "prompt" },
+        { id: "e3", source_node_id: "s1", source_port: "response", target_node_id: "t1", target_port: "extra" },
+        { id: "e4", source_node_id: "s2", source_port: "response", target_node_id: "t1", target_port: "extra" },
+      ],
+    )
+
+    const warnings = detectMultiSourcePorts(wf, catalog, "t1")
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].portName).toBe("prompt")
+    expect(warnings[0].sources.map((s) => s.sourceNodeLabel)).toEqual(["Idea Gen", "Research"])
+  })
+
+  it("disambiguates colliding prompt pill names and syncs bindings", () => {
+    const src1: WorkflowNode = {
+      id: "s1",
+      type: "ai.chat-model@1",
+      position: { x: 0, y: 0 },
+      config: {},
+      metadata: { label: "Idea Gen" },
+    }
+    const src2: WorkflowNode = {
+      id: "s2",
+      type: "ai.chat-model@1",
+      position: { x: 0, y: 100 },
+      config: {},
+      metadata: { label: "Research" },
+    }
+    const target = node("t1", "ai.prompt-template@1")
+    const catalog = [
+      manifest(
+        "ai.chat-model@1",
+        [],
+        [port("response", "output", { type: "object", properties: { text: { type: "string" } } })],
+        "Chat Model",
+      ),
+      manifest("ai.prompt-template@1", [port("variables", "input", { type: "object" })], [], "Prompt Template"),
+    ]
+    const wf = definition(
+      [src1, src2, target],
+      [
+        { id: "e1", source_node_id: "s1", source_port: "response", target_node_id: "t1", target_port: "variables" },
+        { id: "e2", source_node_id: "s2", source_port: "response", target_node_id: "t1", target_port: "variables" },
+      ],
+    )
+
+    const pills = disambiguatePromptPills(buildBindingOptions(wf, catalog, "t1"))
+    expect(pills.map((p) => p.name)).toEqual(["idea_gen_text", "research_text"])
+
+    const nextBindings = ensureUniqueBindingForPill([], "variables", pills[0])
+    expect(nextBindings).toEqual([
+      {
+        target_port: "variables",
+        target_path: "/idea_gen_text",
+        source_node_id: "s1",
+        source_port: "response",
+        source_path: "/text",
+        origin: "user",
+      },
+    ])
   })
 })

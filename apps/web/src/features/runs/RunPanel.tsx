@@ -8,14 +8,30 @@ import { StatusBadge } from "@/components/StatusBadge"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Textarea } from "@/components/ui/textarea"
-import { applyEvent, initialProjection, parseSseBlock, type SseProjection } from "./sseClient"
+import { useUiMode } from "@/lib/uiMode"
+import { RichOutputViewer } from "./RichOutputViewer"
+import { applyEvent, initialProjection, parseSseBlock, type RunEvent, type SseProjection } from "./sseClient"
 
 type RunPanelProps = {
   projectId: string
   runId: string | null
+  nodeLabels?: Record<string, string>
+  onEventsChange?: (events: RunEvent[]) => void
 }
 
-export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
+const friendlyEventLabel = (event: RunEvent, nodeLabels?: Record<string, string>) => {
+  const payload =
+    event.data && typeof event.data === "object" && !Array.isArray(event.data)
+      ? (event.data as Record<string, unknown>)
+      : null
+  const nodeId = typeof payload?.node_id === "string" ? payload.node_id : undefined
+  const label = nodeId ? nodeLabels?.[nodeId] ?? nodeId.slice(0, 8) : undefined
+  const typeText = event.type.replaceAll(".", " ")
+  return label ? `${label} · ${typeText}` : typeText
+}
+
+export const RunPanel = ({ projectId, runId, nodeLabels, onEventsChange }: RunPanelProps) => {
+  const { isSimple } = useUiMode()
   const queryClient = useQueryClient()
   const detail = useQuery({
     queryKey: ["run", projectId, runId],
@@ -29,6 +45,10 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
   const [sse, setSse] = useState<SseProjection>(initialProjection())
   const lastIdRef = useRef<string | null>(null)
   const [payload, setPayload] = useState("{}")
+
+  useEffect(() => {
+    onEventsChange?.(sse.events)
+  }, [onEventsChange, sse.events])
   const approvals = useQuery({
     queryKey: ["approvals", projectId],
     queryFn: () => approvalApi.list(projectId),
@@ -82,7 +102,8 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
                   next.connection === "ended" ||
                   event.type === "execution.paused" ||
                   event.type === "execution.unpaused" ||
-                  event.type === "execution.waiting"
+                  event.type === "execution.waiting" ||
+                  event.type === "node.gate-updated"
                 ) {
                   void detail.refetch()
                   void approvals.refetch()
@@ -188,9 +209,13 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
             </span>
           </div>
           {pendingApproval.request ? (
-            <pre className="max-h-20 overflow-auto rounded border bg-background/80 p-1.5 font-mono text-[10px] text-muted-foreground">
-              {JSON.stringify(pendingApproval.request, null, 2)}
-            </pre>
+            <div className="max-h-32 overflow-auto rounded border bg-background/80 p-1.5">
+              <RichOutputViewer
+                value={pendingApproval.request}
+                showJsonTab={!isSimple}
+                compact
+              />
+            </div>
           ) : null}
           <Textarea
             aria-label="Approval decision payload"
@@ -229,8 +254,17 @@ export const RunPanel = ({ projectId, runId }: RunPanelProps) => {
       <ScrollArea className="flex-1">
         <ol className="flex flex-col gap-1 text-xs">
           {sse.events.map((event) => (
-            <li key={event.id} className="font-mono">
-              {event.sequence} {event.type}
+            <li
+              key={event.id}
+              className={
+                isSimple
+                  ? "rounded px-1.5 py-0.5 text-[11px] capitalize text-foreground/90 odd:bg-muted/25"
+                  : "font-mono"
+              }
+            >
+              {isSimple
+                ? friendlyEventLabel(event, nodeLabels)
+                : `${event.sequence} ${event.type}`}
             </li>
           ))}
         </ol>

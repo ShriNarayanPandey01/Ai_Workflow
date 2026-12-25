@@ -21,4 +21,15 @@ public final class ApprovalDtos {
             Instant createdAt) {}
 
     public record DecisionRequest(@NotBlank String decision, JsonNode payload) {}
+
+    public record PendingGateResponse(
+            UUID runId,
+            UUID projectId,
+            UUID workflowId,
+            UUID nodeId,
+            UUID gateId,
+            int activeVersion,
+            String provenance,
+            JsonNode output,
+            Instant updatedAt) {}
 }

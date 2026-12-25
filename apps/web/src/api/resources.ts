@@ -2,16 +2,24 @@ import { apiFetch, apiJson, setAccessToken } from "./client"
 import type {
   Approval,
   ArtifactDownload,
+  CreateCustomNodeRequest,
   Credential,
   CursorPage,
+  CustomNode,
+  CustomNodeVisibility,
   Dataset,
   DocumentRecord,
   DraftResponse,
   ExecutionDetail,
   ExecutionSummary,
+  GenerateWorkflowRequest,
+  GenerateWorkflowResponse,
   ModelCapability,
   ModelProvider,
+  NodeExecutionVersionView,
+  NodeExecutionView,
   NodeManifest,
+  PendingGate,
   Project,
   TaskDetail,
   TaskItemView,
@@ -88,6 +96,11 @@ export const workflowApi = {
     apiJson<ValidateResponse>(`/api/v1/projects/${projectId}/workflows/${workflowId}/validate`, {
       method: "POST",
     }),
+  generate: (projectId: string, workflowId: string, body: GenerateWorkflowRequest) =>
+    apiJson<GenerateWorkflowResponse>(`/api/v1/projects/${projectId}/workflows/${workflowId}/generate`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   publish: (projectId: string, workflowId: string) =>
     apiJson<VersionDetail>(`/api/v1/projects/${projectId}/workflows/${workflowId}/publish`, {
       method: "POST",
@@ -122,6 +135,36 @@ export const executionApi = {
     apiJson<ExecutionSummary>(`/api/v1/projects/${projectId}/executions/${runId}/unpause`, {
       method: "POST",
     }),
+  holdNodeGate: (projectId: string, runId: string, nodeId: string, hold: boolean) =>
+    apiJson<NodeExecutionView>(`/api/v1/projects/${projectId}/executions/${runId}/nodes/${nodeId}/hold`, {
+      method: "POST",
+      body: JSON.stringify({ hold }),
+    }),
+  approveNodeGate: (
+    projectId: string,
+    runId: string,
+    nodeId: string,
+    body: { selectedVersion?: number; editedOutput?: unknown } = {},
+  ) =>
+    apiJson<NodeExecutionView>(
+      `/api/v1/projects/${projectId}/executions/${runId}/nodes/${nodeId}/gate/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  regenerateNodeGate: (projectId: string, runId: string, nodeId: string, feedback: string) =>
+    apiJson<NodeExecutionView>(
+      `/api/v1/projects/${projectId}/executions/${runId}/nodes/${nodeId}/gate/regenerate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ feedback }),
+      },
+    ),
+  listNodeVersions: (projectId: string, runId: string, nodeId: string) =>
+    apiJson<NodeExecutionVersionView[]>(
+      `/api/v1/projects/${projectId}/executions/${runId}/nodes/${nodeId}/versions`,
+    ),
   events: (projectId: string, runId: string, lastEventId?: string) => {
     const headers: HeadersInit = {}
     if (lastEventId) {
@@ -203,6 +246,10 @@ export const triggerApi = {
 export const approvalApi = {
   list: (projectId?: string) =>
     apiJson<Approval[]>(projectId ? `/api/v1/approvals?projectId=${projectId}` : "/api/v1/approvals"),
+  listGates: (projectId?: string) =>
+    apiJson<PendingGate[]>(
+      projectId ? `/api/v1/approvals/gates?projectId=${projectId}` : "/api/v1/approvals/gates",
+    ),
   decide: (projectId: string, runId: string, approvalId: string, decision: string, payload?: unknown) =>
     apiJson<Approval>(
       `/api/v1/projects/${projectId}/executions/${runId}/approvals/${approvalId}/decision`,
@@ -223,4 +270,23 @@ export const taskApi = {
     }),
   download: (projectId: string, artifactId: string) =>
     apiJson<ArtifactDownload>(`/api/v1/projects/${projectId}/artifacts/${artifactId}/download`),
+}
+
+export const customNodeApi = {
+  list: (projectId: string) =>
+    apiJson<CustomNode[]>(`/api/v1/projects/${projectId}/custom-nodes`),
+  create: (projectId: string, body: CreateCustomNodeRequest) =>
+    apiJson<CustomNode>(`/api/v1/projects/${projectId}/custom-nodes`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateVisibility: (projectId: string, customNodeId: string, visibility: CustomNodeVisibility) =>
+    apiJson<CustomNode>(`/api/v1/projects/${projectId}/custom-nodes/${customNodeId}/visibility`, {
+      method: "PATCH",
+      body: JSON.stringify({ visibility }),
+    }),
+  remove: (projectId: string, customNodeId: string) =>
+    apiJson<void>(`/api/v1/projects/${projectId}/custom-nodes/${customNodeId}`, {
+      method: "DELETE",
+    }),
 }

@@ -94,6 +94,10 @@ aiw:
     region: ${AIW_S3_REGION:us-east-1}
     path-style: true
     presign-ttl: PT15M
+  execution-api:
+    base-url: ${AIW_EXECUTION_API_URL:http://localhost:8088}
+    auth-token: ${AIW_EXECUTION_API_AUTH_TOKEN:}
+    timeout: PT120S
 
 logging:
   pattern:

@@ -83,6 +83,9 @@
         "execution.resume",
         "execution.pause",
         "execution.unpause",
+        "execution.node-gate-set",
+        "execution.node-gate-approve",
+        "execution.node-gate-regenerate",
         "document.ingest",
         "document.delete",
         "task.start",
@@ -98,6 +101,7 @@
         "node.started",
         "node.completed",
         "node.failed",
+        "node.gate-updated",
         "document.ingestion.started",
         "document.ingestion.completed",
         "document.ingestion.failed",
@@ -274,6 +278,45 @@
           "subject": { "$ref": "#/$defs/executionSubject" },
           "sequence": { "type": "null" },
           "payload": { "$ref": "commands/execution.unpause.schema.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "message_type": { "const": "execution.node-gate-set" } },
+        "required": ["message_type"]
+      },
+      "then": {
+        "properties": {
+          "subject": { "$ref": "#/$defs/executionSubject" },
+          "sequence": { "type": "null" },
+          "payload": { "$ref": "commands/execution.node-gate-set.schema.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "message_type": { "const": "execution.node-gate-approve" } },
+        "required": ["message_type"]
+      },
+      "then": {
+        "properties": {
+          "subject": { "$ref": "#/$defs/executionSubject" },
+          "sequence": { "type": "null" },
+          "payload": { "$ref": "commands/execution.node-gate-approve.schema.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "message_type": { "const": "execution.node-gate-regenerate" } },
+        "required": ["message_type"]
+      },
+      "then": {
+        "properties": {
+          "subject": { "$ref": "#/$defs/executionSubject" },
+          "sequence": { "type": "null" },
+          "payload": { "$ref": "commands/execution.node-gate-regenerate.schema.json" }
         }
       }
     },
@@ -481,6 +524,19 @@
           "subject": { "$ref": "#/$defs/nodeSubject" },
           "sequence": { "type": "integer", "minimum": 1 },
           "payload": { "$ref": "events/node.lifecycle.schema.json#/$defs/nodeFailed" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "message_type": { "const": "node.gate-updated" } },
+        "required": ["message_type"]
+      },
+      "then": {
+        "properties": {
+          "subject": { "$ref": "#/$defs/nodeSubject" },
+          "sequence": { "type": "integer", "minimum": 1 },
+          "payload": { "$ref": "events/node.lifecycle.schema.json#/$defs/nodeGateUpdated" }
         }
       }
     },

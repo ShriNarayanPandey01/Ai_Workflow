@@ -32,8 +32,37 @@ public final class ExecutionDtos {
             Instant createdAt,
             Instant updatedAt) {}
 
+    public record HoldNodeGateRequest(boolean hold) {}
+
+    public record ApproveNodeGateRequest(Integer selectedVersion, JsonNode editedOutput) {}
+
+    public record RegenerateNodeGateRequest(@NotBlank @Size(max = 16000) String feedback) {}
+
+    public record NodeExecutionVersionView(
+            UUID nodeId,
+            int version,
+            String nodeType,
+            JsonNode output,
+            String feedback,
+            String provenance,
+            Integer promptTokens,
+            Integer completionTokens,
+            Integer totalTokens,
+            Long durationMs,
+            Instant createdAt) {}
+
     public record NodeExecutionView(
-            UUID nodeId, int attempt, String status, JsonNode input, JsonNode output, JsonNode error) {}
+            UUID nodeId,
+            int attempt,
+            String status,
+            JsonNode input,
+            JsonNode output,
+            JsonNode error,
+            UUID gateId,
+            String gateState,
+            int activeVersion,
+            String provenance,
+            Long durationMs) {}
 
     public record ExecutionDetail(
             UUID runId,

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, Info, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { ArrowLeft, Info, Trash2 } from "lucide-react"
 import type { InputBinding, JsonValue, NodeManifest, WorkflowDefinition, WorkflowNode } from "@/api/types"
 import { credentialApi, datasetApi } from "@/api/resources"
 import { Badge } from "@/components/ui/badge"
@@ -9,32 +9,63 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ConditionBuilder } from "../conditions/ConditionBuilder"
 import { AI_NODE_CAPABILITY, ProviderModelPicker } from "./ProviderModelPicker"
+import { PromptDataPills } from "./PromptDataPills"
+import { VisualBindingsMapper } from "./VisualBindingsMapper"
 import { SchemaForm } from "../inspector/SchemaForm"
-import { findManifest } from "../graph"
+import { isGateableAiNodeType } from "@/features/runs/NodeGateDrawer"
+import { RichOutputViewer } from "@/features/runs/RichOutputViewer"
+import { useUiMode } from "@/lib/uiMode"
+import {
+  findManifest,
+  insertMergeForPort,
+  insertPromptTemplateForPort,
+} from "../graph"
 import { getNodeDisplayLabel, getNodeGuidance, getNodeNote } from "../nodeGuidance"
 import { removeEdges, removeNodes, updateNode, useWorkflowEditorStore } from "../workflowEditorStore"
 import {
   bindingsToShorthandJson,
   buildBindingOptions,
+  detectMultiSourcePorts,
+  disambiguatePromptPills,
+  ensureUniqueBindingForPill,
   isValidJsonPointer,
   parseBindingJson,
   sameBindingTarget,
   schemasCompatible,
-  upsertInputBinding,
+  type PromptDataPill,
 } from "./bindingOptions"
 import { toast } from "sonner"
+
+export type InspectorTab = "config" | "bindings" | "io"
 
 type NodeInspectorProps = {
   projectId: string
   catalog: NodeManifest[]
   nodeIo?: { input?: JsonValue; output?: JsonValue }
+  upstreamOutputs?: Record<string, JsonValue>
+  requestedTab?: { tab: InspectorTab; nonce: number } | null
 }
 
-export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps) => {
+export const NodeInspector = ({
+  projectId,
+  catalog,
+  nodeIo,
+  upstreamOutputs,
+  requestedTab,
+}: NodeInspectorProps) => {
+  const { isSimple } = useUiMode()
+  const [activeTab, setActiveTab] = useState<InspectorTab>("config")
+  const templateRef = useRef<HTMLTextAreaElement | null>(null)
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab.tab)
+    }
+  }, [requestedTab])
   const definition = useWorkflowEditorStore((s) => s.definition)
   const selectedNodeId = useWorkflowEditorStore((s) => s.selectedNodeId)
   const mutate = useWorkflowEditorStore((s) => s.mutate)
@@ -89,7 +120,7 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{displayLabel}</p>
           <p className="truncate font-mono text-[10px] text-muted-foreground">
-            {manifest.display_name} · {node.id.slice(0, 8)}
+            {isSimple ? manifest.display_name : `${manifest.display_name} · ${node.id.slice(0, 8)}`}
           </p>
         </div>
         <Button
@@ -107,7 +138,11 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
           <Trash2 className="size-3.5" />
         </Button>
       </div>
-      <Tabs defaultValue="config" className="flex min-h-0 flex-1 flex-col p-3">
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as InspectorTab)}
+        className="flex min-h-0 flex-1 flex-col p-3"
+      >
         <TabsList>
           <TabsTrigger value="config">Config</TabsTrigger>
           <TabsTrigger value="bindings">Bindings</TabsTrigger>
@@ -157,11 +192,89 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
                 onChange={(config) => patchNode({ config })}
               />
             ) : null}
+            {isGateableAiNodeType(node.type) ? (
+              <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
+                <div className="min-w-0">
+                  <Label htmlFor="node-sticky-gate" className="text-[11px] font-medium">
+                    Pause after this AI step
+                  </Label>
+                  <p className="text-[10px] text-muted-foreground">
+                    Always hold here so you can edit or regenerate before moving on.
+                  </p>
+                </div>
+                <Switch
+                  id="node-sticky-gate"
+                  checked={Boolean(node.metadata?.pause_after)}
+                  onCheckedChange={(checked) => {
+                    const nextMeta: Record<string, JsonValue> = { ...(node.metadata ?? {}) }
+                    if (checked) {
+                      nextMeta.pause_after = true
+                    } else {
+                      delete nextMeta.pause_after
+                    }
+                    patchNode({ metadata: nextMeta })
+                  }}
+                />
+              </div>
+            ) : null}
+            {node.type === "ai.prompt-template@1" ? (
+              <div className="mb-3 flex flex-col gap-2">
+                <Label htmlFor="prompt-template-editor">template *</Label>
+                <Textarea
+                  ref={templateRef}
+                  id="prompt-template-editor"
+                  aria-label="Prompt template"
+                  className="min-h-24 font-mono text-xs"
+                  placeholder="Write your prompt using {{variable}} placeholders..."
+                  value={typeof node.config.template === "string" ? node.config.template : ""}
+                  onChange={(event) => patchNode({ config: { ...node.config, template: event.target.value } })}
+                />
+                <PromptDataPills
+                  pills={disambiguatePromptPills(buildBindingOptions(definition, catalog, node.id, upstreamOutputs))}
+                  template={typeof node.config.template === "string" ? node.config.template : ""}
+                  onInsert={(pill: PromptDataPill) => {
+                    const current = typeof node.config.template === "string" ? node.config.template : ""
+                    const token = `{{${pill.name}}}`
+                    const el = templateRef.current
+                    const nextTemplate =
+                      el && document.activeElement === el
+                        ? current.slice(0, el.selectionStart) + token + current.slice(el.selectionEnd)
+                        : current
+                          ? `${current}${current.endsWith(" ") || current.endsWith("\n") ? "" : " "}${token}`
+                          : token
+                    const existingReq = Array.isArray(node.config.required_variables)
+                      ? node.config.required_variables.filter((v): v is string => typeof v === "string")
+                      : []
+                    const nextReq =
+                      pill.scalar && !existingReq.includes(pill.name)
+                        ? [...existingReq, pill.name]
+                        : existingReq
+                    const nextBindings = ensureUniqueBindingForPill(
+                      node.input_bindings ?? [],
+                      "variables",
+                      pill,
+                    )
+                    patchNode({
+                      config: {
+                        ...node.config,
+                        template: nextTemplate,
+                        required_variables: nextReq,
+                      },
+                      input_bindings: nextBindings,
+                    })
+                  }}
+                />
+              </div>
+            ) : null}
             <SchemaForm
               schema={manifest.config_schema}
               value={node.config}
               onChange={(config) => patchNode({ config })}
-              omitKeys={AI_NODE_CAPABILITY[node.type] ? ["provider", "model", "base_url"] : undefined}
+              omitKeys={[
+                ...(AI_NODE_CAPABILITY[node.type] ? ["provider", "model", "base_url"] : []),
+                ...(node.type === "ai.prompt-template@1" ? ["template"] : []),
+                ...(isSimple ? ["timeout_seconds", "max_output_tokens", "response_format", "base_url"] : []),
+              ]}
             />
             {node.type === "control.condition@1" ? (
               <div className="mt-3">
@@ -236,7 +349,26 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
               catalog={catalog}
               node={node}
               bindings={node.input_bindings ?? []}
+              upstreamOutputs={upstreamOutputs}
               onChange={(input_bindings) => patchNode({ input_bindings })}
+              onCombineWithMerge={(portName) => {
+                const res = insertMergeForPort(definition, catalog, node.id, portName)
+                if (!res) return
+                mutate(() => res.definition)
+                toast.success(`Inserted Merge step (${res.keys.join(", ")})`, {
+                  action: { label: "Undo", onClick: () => useWorkflowEditorStore.getState().undo() },
+                })
+              }}
+              onCombineWithPrompt={(portName) => {
+                const res = insertPromptTemplateForPort(definition, catalog, node.id, portName)
+                if (!res) return
+                mutate(() => res.definition)
+                setSelection(res.insertedNodeId, null)
+                toast.success(`Combined ${res.keys.length} inputs in Prompt Template`, {
+                  description: `Edit template variables: ${res.keys.map((k) => `{{${k}}}`).join(", ")}`,
+                  action: { label: "Undo", onClick: () => useWorkflowEditorStore.getState().undo() },
+                })
+              }}
             />
             <div className="mt-2 flex flex-col gap-1.5 border-t pt-3">
               <div className="flex items-center justify-between">
@@ -273,11 +405,25 @@ export const NodeInspector = ({ projectId, catalog, nodeIo }: NodeInspectorProps
               )}
             </div>
           </TabsContent>
-          <TabsContent value="io">
-            <Label>Input</Label>
-            <Textarea readOnly value={JSON.stringify(nodeIo?.input ?? null, null, 2)} className="mt-1" />
-            <Label className="mt-3">Output</Label>
-            <Textarea readOnly value={JSON.stringify(nodeIo?.output ?? null, null, 2)} className="mt-1" />
+          <TabsContent value="io" className="space-y-3">
+            <div>
+              <Label className="mb-1.5 block">Input</Label>
+              <RichOutputViewer
+                value={nodeIo?.input}
+                emptyText="No input recorded yet."
+                showJsonTab={!isSimple}
+                compact
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Output</Label>
+              <RichOutputViewer
+                value={nodeIo?.output}
+                emptyText="Run the workflow to see this step's output."
+                showJsonTab={!isSimple}
+                compact
+              />
+            </div>
           </TabsContent>
         </ScrollArea>
       </Tabs>
@@ -290,22 +436,34 @@ export const BindingsTable = ({
   catalog,
   node,
   bindings,
+  upstreamOutputs,
   onChange,
+  onCombineWithMerge,
+  onCombineWithPrompt,
 }: {
   definition: WorkflowDefinition
   catalog: NodeManifest[]
   node: WorkflowNode
   bindings: InputBinding[]
+  upstreamOutputs?: Record<string, JsonValue>
   onChange: (bindings: InputBinding[]) => void
+  onCombineWithMerge?: (portName: string) => void
+  onCombineWithPrompt?: (portName: string) => void
 }) => {
+  const { isSimple } = useUiMode()
   const options = useMemo(
-    () => buildBindingOptions(definition, catalog, node.id),
+    () => buildBindingOptions(definition, catalog, node.id, upstreamOutputs),
+    [catalog, definition, node.id, upstreamOutputs],
+  )
+  const targetManifest = useMemo(() => findManifest(catalog, node.type), [catalog, node.type])
+  const multiSourceWarnings = useMemo(
+    () => detectMultiSourcePorts(definition, catalog, node.id),
     [catalog, definition, node.id],
   )
+  const canCombineWithPrompt = node.type === "ai.chat-model@1" || node.type === "ai.agent@1"
   const [editorMode, setEditorMode] = useState<"visual" | "json">("visual")
-  const [targetId, setTargetId] = useState<string>()
-  const [sourceId, setSourceId] = useState<string>()
   const [showSchemaRef, setShowSchemaRef] = useState(false)
+  const effectiveEditorMode = isSimple ? "visual" : editorMode
 
   // JSON editor state
   const shorthandJson = useMemo(
@@ -314,42 +472,6 @@ export const BindingsTable = ({
   )
   const [jsonText, setJsonText] = useState(shorthandJson)
   const [jsonErrors, setJsonErrors] = useState<string[]>([])
-
-  const selectedTarget = options.targets.find((option) => option.id === targetId)
-  const availableSources = selectedTarget
-    ? options.sources.filter((option) => option.targetPort === selectedTarget.port)
-    : []
-  const selectedSource = availableSources.find((option) => option.id === sourceId)
-  const draftBinding: InputBinding | undefined =
-    selectedTarget && selectedSource && schemasCompatible(selectedSource.schema, selectedTarget.schema)
-      ? {
-          target_port: selectedTarget.port,
-          target_path: selectedTarget.path,
-          source_node_id: selectedSource.sourceNodeId,
-          source_port: selectedSource.sourcePort,
-          source_path: selectedSource.path,
-          origin: "user",
-        }
-      : undefined
-  const replacesExisting = draftBinding ? bindings.some((binding) => sameBindingTarget(binding, draftBinding)) : false
-
-  const selectTarget = (id: string) => {
-    setTargetId(id)
-    const target = options.targets.find((option) => option.id === id)
-    const existing = target
-      ? bindings.find((binding) => binding.target_port === target.port && binding.target_path === target.path)
-      : undefined
-    const existingSource = existing
-      ? options.sources.find(
-          (option) =>
-            option.targetPort === existing.target_port &&
-            option.sourceNodeId === existing.source_node_id &&
-            option.sourcePort === existing.source_port &&
-            option.path === existing.source_path,
-        )
-      : undefined
-    setSourceId(existingSource && target && schemasCompatible(existingSource.schema, target.schema) ? existingSource.id : undefined)
-  }
 
   const handleApplyJson = () => {
     const result = parseBindingJson(jsonText, options)
@@ -365,37 +487,40 @@ export const BindingsTable = ({
 
   return (
     <div className="flex flex-col gap-3 pb-3">
-      {/* Mode switcher */}
-      <div className="flex items-center justify-between gap-1 rounded-md border bg-muted/40 p-1">
-        <Button
-          type="button"
-          size="sm"
-          variant={editorMode === "visual" ? "secondary" : "ghost"}
-          className="h-7 flex-1 text-xs"
-          onClick={() => {
-            setEditorMode("visual")
-            setJsonErrors([])
-          }}
-        >
-          Visual Builder
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={editorMode === "json" ? "secondary" : "ghost"}
-          className="h-7 flex-1 text-xs"
-          onClick={() => {
-            setEditorMode("json")
-            setJsonText(JSON.stringify(bindingsToShorthandJson(bindings, options), null, 2))
-            setJsonErrors([])
-          }}
-        >
-          JSON Editor
-        </Button>
-      </div>
+      {/* Mode switcher (Pro mode only) */}
+      {!isSimple ? (
+        <div className="flex items-center justify-between gap-1 rounded-md border bg-muted/40 p-1">
+          <Button
+            type="button"
+            size="sm"
+            variant={editorMode === "visual" ? "secondary" : "ghost"}
+            className="h-7 flex-1 text-xs"
+            onClick={() => {
+              setEditorMode("visual")
+              setJsonErrors([])
+            }}
+          >
+            Visual Mapper
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={editorMode === "json" ? "secondary" : "ghost"}
+            className="h-7 flex-1 text-xs"
+            onClick={() => {
+              setEditorMode("json")
+              setJsonText(JSON.stringify(bindingsToShorthandJson(bindings, options), null, 2))
+              setJsonErrors([])
+            }}
+          >
+            Advanced JSON
+          </Button>
+        </div>
+      ) : null}
 
-      {/* Collapsible Schemas Reference for all upstream & downstream ports */}
-      <div className="rounded-md border bg-muted/20 p-2">
+      {/* Collapsible Schemas Reference for all upstream & downstream ports (Pro mode only) */}
+      {!isSimple ? (
+        <div className="rounded-md border bg-muted/20 p-2">
         <button
           type="button"
           className="flex w-full items-center justify-between text-[11px] font-medium text-muted-foreground hover:text-foreground"
@@ -442,8 +567,9 @@ export const BindingsTable = ({
           </div>
         )}
       </div>
+      ) : null}
 
-      {editorMode === "json" ? (
+      {effectiveEditorMode === "json" ? (
         /* JSON Editor Mode */
         <div className="flex flex-col gap-2 border-b pb-3">
           <div className="flex items-center justify-between">
@@ -487,91 +613,16 @@ export const BindingsTable = ({
           </Button>
         </div>
       ) : (
-        /* Visual Builder Mode */
-        <div className="flex flex-col gap-2 border-b pb-3">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="binding-target">Target input</Label>
-            <Select value={selectedTarget?.id} onValueChange={selectTarget}>
-              <SelectTrigger id="binding-target" aria-label="Target input">
-                <SelectValue placeholder="Select input field" />
-              </SelectTrigger>
-              <SelectContent className="w-[var(--radix-select-trigger-width)]">
-                <SelectGroup>
-                  {options.targets.map((option) => (
-                    <SelectItem key={option.id} value={option.id}>
-                      <span className="flex min-w-0 flex-col">
-                        <span className="break-all font-mono text-[11px]">{option.label}</span>
-                        <span className="text-[10px] text-muted-foreground">
-                          {option.type} · {option.required ? "required" : "optional"}
-                        </span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="binding-source">Connected output</Label>
-            <Select
-              value={selectedSource?.id}
-              onValueChange={setSourceId}
-              disabled={!selectedTarget || availableSources.length === 0}
-            >
-              <SelectTrigger id="binding-source" aria-label="Connected output">
-                <SelectValue placeholder="Select output field" />
-              </SelectTrigger>
-              <SelectContent className="w-[var(--radix-select-trigger-width)]">
-                <SelectGroup>
-                  {availableSources.map((option) => {
-                    const compatible = selectedTarget ? schemasCompatible(option.schema, selectedTarget.schema) : false
-                    return (
-                      <SelectItem key={option.id} value={option.id} disabled={!compatible}>
-                        <span className="flex min-w-0 flex-col">
-                          <span className="break-all font-mono text-[11px]">{option.label}</span>
-                          <span className="text-[10px] text-muted-foreground">
-                            {option.type} · {compatible ? "compatible" : "incompatible"}
-                          </span>
-                        </span>
-                      </SelectItem>
-                    )
-                  })}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {selectedTarget && availableSources.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">No incoming edge reaches {selectedTarget.port}.</p>
-            ) : null}
-          </div>
-
-          {selectedTarget ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Badge variant="outline">Target: {selectedTarget.type}</Badge>
-              <Badge variant="outline">{selectedTarget.required ? "Required" : "Optional"}</Badge>
-              {selectedSource ? <Badge variant="secondary">Source: {selectedSource.type}</Badge> : null}
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-1">
-            <Label>JSON preview</Label>
-            <pre
-              aria-label="Binding JSON preview"
-              className="max-h-44 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[10px] leading-4"
-            >
-              {JSON.stringify(draftBinding ?? null, null, 2)}
-            </pre>
-          </div>
-
-          <Button
-            size="sm"
-            disabled={!draftBinding}
-            onClick={() => draftBinding && onChange(upsertInputBinding(bindings, draftBinding))}
-          >
-            {replacesExisting ? <RefreshCw className="size-3.5" /> : <Plus className="size-3.5" />}
-            {replacesExisting ? "Replace mapping" : "Add mapping"}
-          </Button>
-        </div>
+        <VisualBindingsMapper
+          options={options}
+          bindings={bindings}
+          targetManifest={targetManifest}
+          multiSourceWarnings={multiSourceWarnings}
+          canCombineWithPrompt={canCombineWithPrompt}
+          onCombineWithMerge={onCombineWithMerge}
+          onCombineWithPrompt={onCombineWithPrompt}
+          onChange={onChange}
+        />
       )}
 
       {/* Saved Mappings List */}

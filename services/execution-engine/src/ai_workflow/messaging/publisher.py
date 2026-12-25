@@ -273,6 +273,45 @@ class EventPublisher:
             idempotency_suffix=f"node.failed:{node_id}",
         )
 
+    async def publish_node_gate_updated(
+        self,
+        *,
+        node_id: UUID,
+        node_type: str,
+        gate_id: UUID,
+        revision: int,
+        gate_state: str,
+        active_version: int,
+        provenance: str | None = None,
+        outputs: dict[str, JsonValue] | None = None,
+        feedback: str | None = None,
+        token_usage: dict[str, JsonValue] | None = None,
+        duration_ms: int | None = None,
+    ) -> int:
+        payload: dict[str, JsonValue] = {
+            "node_id": str(node_id),
+            "node_type": node_type,
+            "gate_id": str(gate_id),
+            "revision": revision,
+            "gate_state": gate_state,
+            "active_version": active_version,
+            "provenance": provenance,
+            "feedback": feedback,
+            "duration_ms": duration_ms,
+            "occurred_at": utc_now_iso(),
+        }
+        if outputs is not None:
+            payload["outputs"] = outputs
+        if token_usage is not None:
+            payload["token_usage"] = token_usage
+        return await self.publish(
+            message_type="node.gate-updated",
+            node_id=node_id,
+            routing_key=self._names.NODE_GATE_UPDATED_ROUTING_KEY,
+            payload=payload,
+            idempotency_suffix=f"node.gate-updated:{node_id}",
+        )
+
 
 class PublisherHooks:
     """Adapt an EventPublisher to the WorkflowRunHooks callback interface."""
@@ -299,4 +338,33 @@ class PublisherHooks:
     async def on_node_failed(self, *, node_id: UUID, node_type: str, error: str) -> None:
         await self._publisher.publish_node_failed(
             node_id=node_id, node_type=node_type, message=error
+        )
+
+    async def on_node_gate_updated(
+        self,
+        *,
+        node_id: UUID,
+        node_type: str,
+        gate_id: UUID,
+        revision: int,
+        gate_state: str,
+        active_version: int,
+        provenance: str | None = None,
+        outputs: dict[str, JsonValue] | None = None,
+        feedback: str | None = None,
+        token_usage: dict[str, JsonValue] | None = None,
+        duration_ms: int | None = None,
+    ) -> None:
+        await self._publisher.publish_node_gate_updated(
+            node_id=node_id,
+            node_type=node_type,
+            gate_id=gate_id,
+            revision=revision,
+            gate_state=gate_state,
+            active_version=active_version,
+            provenance=provenance,
+            outputs=outputs,
+            feedback=feedback,
+            token_usage=token_usage,
+            duration_ms=duration_ms,
         )

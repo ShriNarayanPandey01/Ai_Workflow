@@ -41,4 +41,25 @@ public final class WorkflowDtos {
             String definitionHash,
             JsonNode definition,
             Instant publishedAt) {}
+
+    public record ChatMessageDto(@NotBlank String role, @NotBlank String content) {}
+
+    public record GenerateWorkflowRequest(
+            @NotBlank @Size(max = 8000) String message,
+            List<ChatMessageDto> history,
+            String provider,
+            String model,
+            JsonNode currentDefinition) {}
+
+    public record GenerateWorkflowResponse(
+            String reply,
+            String summary,
+            List<String> stages,
+            JsonNode definition,
+            boolean hasGraph,
+            boolean valid,
+            List<Object> errors,
+            int attempts,
+            String provider,
+            String model) {}
 }

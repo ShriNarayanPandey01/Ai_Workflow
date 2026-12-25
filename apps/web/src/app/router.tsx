@@ -11,6 +11,7 @@ import { DatasetsPage } from "@/features/datasets/DatasetsPage"
 import { CredentialsPage } from "@/features/credentials/CredentialsPage"
 import { TriggersPage } from "@/features/triggers/TriggersPage"
 import { ApprovalsPage } from "@/features/approvals/ApprovalsPage"
+import { ConnectorsPage } from "@/features/connectors/ConnectorsPage"
 import { TaskDetailPage, TasksPage } from "@/features/tasks/TasksPage"
 
 const RequireAuth = () => {
@@ -57,6 +58,7 @@ export const router = createBrowserRouter([
           { path: "/projects/:projectId/runs/:runId", element: <RunDetailPage /> },
           { path: "/projects/:projectId/datasets", element: <DatasetsPage /> },
           { path: "/projects/:projectId/credentials", element: <CredentialsPage /> },
+          { path: "/projects/:projectId/connectors", element: <ConnectorsPage /> },
           { path: "/projects/:projectId/triggers", element: <TriggersPage /> },
           { path: "/projects/:projectId/tasks", element: <TasksPage /> },
           { path: "/projects/:projectId/tasks/:taskId", element: <TaskDetailPage /> },

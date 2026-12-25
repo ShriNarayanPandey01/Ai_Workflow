@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
@@ -41,6 +42,14 @@ from ai_workflow.runtime.graph.scheduler import (
     save_scheduler,
 )
 from ai_workflow.runtime.graph.state import WorkflowState
+from ai_workflow.runtime.node_gate import (
+    NodeGateRegistry,
+    NodeOutputVersion,
+    build_feedback_inputs,
+    extract_usage,
+    is_gateable_ai_node,
+    validate_edited_output,
+)
 from ai_workflow.runtime.pause import PauseRegistry
 from ai_workflow.runtime.persistence.checkpoint import (
     DEFINITION_HASH_KEY,
@@ -121,7 +130,7 @@ class WorkflowRunWaiting:
 
     run_id: UUID
     interrupt_id: UUID
-    waiting_reason: Literal["HUMAN", "TASK"]
+    waiting_reason: Literal["HUMAN", "TASK", "NODE_GATE"]
     state: WorkflowState
     node_id: UUID
     approval_request: dict[str, JsonValue] | None
@@ -153,6 +162,7 @@ WorkflowRunOutcome = (
 )
 
 _MANUAL_PAUSE_KEY = "_manual_pause"
+_HELD_NODE_GATES_KEY = "_held_node_gates"
 
 # Backward-compatible alias used by existing tests.
 WorkflowRunResult = WorkflowRunCompleted
@@ -336,6 +346,7 @@ async def _execute_loop(
     max_payload_bytes: int,
     cancel_registry: CancelRegistry | None,
     pause_registry: PauseRegistry | None,
+    node_gate_registry: NodeGateRegistry | None = None,
     credential_resolver: CredentialResolver | None,
     workspace_id: UUID | None = None,
     project_id: UUID | None = None,
@@ -545,6 +556,7 @@ async def _execute_loop(
             cancel_registry=cancel_registry,
         )
 
+        node_started_mono = monotonic()
         try:
             if node.type == "ai.agent@1":
                 result = await agents.run_cluster(
@@ -651,6 +663,7 @@ async def _execute_loop(
             return WorkflowRunCancelled(run_id=run_id, reason=cancel_reason, state=state)
 
         scheduler.node_executions += 1
+        node_duration_ms = int(max(0.0, (monotonic() - node_started_mono) * 1000))
         state.record_node_outputs(node_id, dict(result.outputs))
         scheduler.mark_produced(node_id, result.outputs)
         if node.type == "data.output@1":
@@ -668,11 +681,71 @@ async def _execute_loop(
                 continue
             state.runtime[key] = value
 
-        for port in result.outputs:
-            if node.type == "control.for-each@1" and port == "item":
-                continue
-            for edge in outgoing.get(node_id, {}).get(port, []):
-                try_enqueue(str(edge.target_node_id))
+        # Branch-local Live AI Gate check (runs BEFORE dispatching outgoing edges).
+        # Independent parallel branches still sitting in scheduler.pending continue normally.
+        held_here = False
+        if node_gate_registry is not None and is_gateable_ai_node(node.type):
+            gate_req = await node_gate_registry.get(run_id, node.id)
+            sticky_hold = bool((node.metadata or {}).get("pause_after"))
+            should_hold = (
+                (gate_req is not None and gate_req.hold_requested and gate_req.gate_state != "RELEASED")
+                or (sticky_hold and (gate_req is None or gate_req.gate_state != "RELEASED"))
+            )
+            if should_hold:
+                gate_id = gate_req.gate_id if gate_req is not None else uuid4()
+                gate_rev = gate_req.revision if gate_req is not None else 1
+                usage = extract_usage(dict(result.outputs))
+                ver = await node_gate_registry.record_version(
+                    run_id,
+                    node.id,
+                    node_type=node.type,
+                    output=dict(result.outputs),
+                    upstream_inputs=dict(inputs),
+                    provenance="ai_generated",
+                    usage=usage,
+                    duration_ms=node_duration_ms,
+                )
+                await node_gate_registry.mark_awaiting(
+                    run_id,
+                    node.id,
+                    gate_id=gate_id,
+                    revision=gate_rev,
+                    active_version=ver.version,
+                )
+                held_map = state.runtime.get(_HELD_NODE_GATES_KEY)
+                if not isinstance(held_map, dict):
+                    held_map = {}
+                    state.runtime[_HELD_NODE_GATES_KEY] = held_map
+                held_map[node_id] = {
+                    "gate_id": str(gate_id),
+                    "revision": gate_rev,
+                    "held_at": datetime.now(UTC).isoformat(),
+                    "node_type": node.type,
+                    "ports": list(result.outputs.keys()),
+                    "active_version": ver.version,
+                }
+                gate_hook = getattr(hooks, "on_node_gate_updated", None) if hooks is not None else None
+                if callable(gate_hook):
+                    await gate_hook(
+                        node_id=node.id,
+                        node_type=node.type,
+                        gate_id=gate_id,
+                        revision=gate_rev,
+                        gate_state="AWAITING_GATE",
+                        active_version=ver.version,
+                        provenance="ai_generated",
+                        outputs=ver.output,
+                        token_usage=usage,
+                        duration_ms=node_duration_ms,
+                    )
+                held_here = True
+
+        if not held_here:
+            for port in result.outputs:
+                if node.type == "control.for-each@1" and port == "item":
+                    continue
+                for edge in outgoing.get(node_id, {}).get(port, []):
+                    try_enqueue(str(edge.target_node_id))
 
         await _checkpoint_state(
             checkpointer=checkpointer,
@@ -726,6 +799,23 @@ async def _execute_loop(
             paused = await pause_if_requested()
             if paused is not None:
                 return paused
+
+    held_gates = state.runtime.get(_HELD_NODE_GATES_KEY)
+    if isinstance(held_gates, dict) and held_gates:
+        first_node_id_str, first_entry = next(iter(held_gates.items()))
+        gate_uuid = (
+            UUID(str(first_entry["gate_id"]))
+            if isinstance(first_entry, dict) and "gate_id" in first_entry
+            else uuid4()
+        )
+        return WorkflowRunWaiting(
+            run_id=run_id,
+            interrupt_id=gate_uuid,
+            waiting_reason="NODE_GATE",
+            state=state,
+            node_id=UUID(first_node_id_str),
+            approval_request=None,
+        )
 
     if len(scheduler.executed_output_ids) != 1:
         msg = (
@@ -788,6 +878,7 @@ async def run_workflow(
     max_run_seconds: int = 300,
     cancel_registry: CancelRegistry | None = None,
     pause_registry: PauseRegistry | None = None,
+    node_gate_registry: NodeGateRegistry | None = None,
     credential_resolver: CredentialResolver | None = None,
     workspace_id: UUID | None = None,
     project_id: UUID | None = None,
@@ -884,6 +975,7 @@ async def run_workflow(
         max_payload_bytes=max_payload_bytes,
         cancel_registry=cancel_registry,
         pause_registry=pause_registry,
+        node_gate_registry=node_gate_registry,
         credential_resolver=credential_resolver,
         workspace_id=workspace_id,
         project_id=project_id,
@@ -912,6 +1004,7 @@ async def continue_workflow_from_checkpoint(
     max_parallel_nodes_cap: int = 32,
     cancel_registry: CancelRegistry | None = None,
     pause_registry: PauseRegistry | None = None,
+    node_gate_registry: NodeGateRegistry | None = None,
     credential_resolver: CredentialResolver | None = None,
     task_dispatcher: TaskDispatcher | None = None,
     definition_store: DefinitionStore | None = None,
@@ -1017,6 +1110,7 @@ async def continue_workflow_from_checkpoint(
         max_payload_bytes=max_payload_bytes,
         cancel_registry=cancel_registry,
         pause_registry=pause_registry,
+        node_gate_registry=node_gate_registry,
         credential_resolver=credential_resolver,
         workspace_id=workspace_id,
         project_id=project_id,
@@ -1049,6 +1143,7 @@ async def resume_workflow(
     max_parallel_nodes_cap: int = 32,
     cancel_registry: CancelRegistry | None = None,
     pause_registry: PauseRegistry | None = None,
+    node_gate_registry: NodeGateRegistry | None = None,
     credential_resolver: CredentialResolver | None = None,
     task_dispatcher: TaskDispatcher | None = None,
     definition_store: DefinitionStore | None = None,
@@ -1143,6 +1238,7 @@ async def resume_workflow(
                 max_payload_bytes=max_payload_bytes,
                 cancel_registry=cancel_registry,
                 pause_registry=pause_registry,
+                node_gate_registry=node_gate_registry,
                 credential_resolver=credential_resolver,
                 task_dispatcher=task_dispatcher,
                 agent_runtime=agent_runtime,
@@ -1208,6 +1304,7 @@ async def resume_workflow(
         max_payload_bytes=max_payload_bytes,
         cancel_registry=cancel_registry,
         pause_registry=pause_registry,
+        node_gate_registry=node_gate_registry,
         credential_resolver=credential_resolver,
         task_dispatcher=task_dispatcher,
         agent_runtime=agent_runtime,
@@ -1270,4 +1367,301 @@ class WorkflowEngine:
             ir_cache=kwargs.pop("ir_cache", self._ir_cache),
             **kwargs,
         )
+
+
+async def regenerate_gated_node(
+    *,
+    run_id: UUID,
+    node_id: UUID,
+    gate_id: UUID,
+    revision: int,
+    feedback: str,
+    definition: WorkflowDefinition | dict[str, JsonValue],
+    registry: RuntimeRegistry,
+    checkpointer: Checkpointer,
+    node_gate_registry: NodeGateRegistry,
+    hooks: WorkflowRunHooks | None = None,
+    contracts_root: Path = DEFAULT_CONTRACTS_ROOT,
+    max_payload_bytes: int = 1_048_576,
+    max_node_executions_cap: int = 10_000,
+    cancel_registry: CancelRegistry | None = None,
+    credential_resolver: CredentialResolver | None = None,
+    agent_runtime: AgentRuntime | None = None,
+    node_invoker: NodeInvoker | None = None,
+) -> NodeOutputVersion:
+    """Re-execute a single held AI node using cached upstream inputs + feedback."""
+    workflow = _parse_definition(definition, contracts_root=contracts_root)
+    ir = get_workflow_ir(workflow)
+    node_key = str(node_id)
+    node = ir.nodes_by_id.get(node_key)
+    if node is None:
+        raise WorkflowRunError(f"Node {node_id} not found in workflow definition")
+    if not is_gateable_ai_node(node.type):
+        raise WorkflowRunError(f"Node {node.type} does not support Live AI Gate regeneration")
+
+    gate_state = await node_gate_registry.get(run_id, node_id)
+    if gate_state is None or gate_state.gate_state != "AWAITING_GATE":
+        raise WorkflowRunError(f"Node {node_id} is not currently awaiting gate approval")
+
+    state = await checkpointer.load(thread_id=run_id)
+    if state is None:
+        raise WorkflowRunError(f"No checkpoint found for run_id={run_id}")
+    scheduler = load_scheduler(state)
+    if scheduler is None:
+        raise WorkflowRunError(f"Checkpoint for run_id={run_id} has no scheduler state")
+
+    latest = await node_gate_registry.get_version(run_id, node_id, gate_state.active_version)
+    if latest is None:
+        raise WorkflowRunError("No prior draft version found for regeneration")
+
+    feedback_inputs = build_feedback_inputs(
+        node.type,
+        latest.upstream_inputs,
+        latest.output,
+        feedback,
+    )
+
+    raw_workspace = state.runtime.get(RuntimeKeys.WORKSPACE_ID)
+    raw_project = state.runtime.get(RuntimeKeys.PROJECT_ID)
+    workspace_id = UUID(str(raw_workspace)) if raw_workspace is not None else None
+    project_id = UUID(str(raw_project)) if raw_project is not None else None
+
+    inline_handler = InlineNodeHandler(
+        invoker=node_invoker or RetryingNodeInvoker(),
+        semantic=CatalogSemanticValidator(contracts_root=contracts_root),
+    )
+    runtime = inline_handler.build_runtime(state)
+    context_factory = inline_handler.context_factory(
+        node=node,
+        workflow=workflow,
+        run_id=run_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        deadline=None,
+        runtime=runtime,
+        credential_resolver=credential_resolver,
+        cancel_registry=cancel_registry,
+    )
+    agents = agent_runtime or AgentRuntime(chat_provider=FakeChatProvider())
+    started_mono = monotonic()
+    if node.type == "ai.agent@1":
+        result = await agents.run_cluster(
+            entry_node=node,
+            entry_inputs=feedback_inputs,
+            workflow=workflow,
+            registry=registry,
+            state=state,
+            scheduler=scheduler,
+            checkpointer=checkpointer,
+            run_id=run_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            credential_resolver=credential_resolver,
+            cancel_registry=cancel_registry,
+            hooks=hooks,
+            max_payload_bytes=max_payload_bytes,
+            max_node_executions=min(workflow.execution_policy.max_node_executions, max_node_executions_cap),
+            deadline=None,
+            checkpoint_state=_checkpoint_state,
+        )
+    else:
+        registration = registry.get_node(node.type)
+        result, _ = await inline_handler.invoke(
+            registration=registration,
+            node=node,
+            inputs=feedback_inputs,
+            retry=workflow.execution_policy.default_retry,
+            context_factory=context_factory,
+        )
+    duration_ms = int(max(0.0, (monotonic() - started_mono) * 1000))
+    usage = extract_usage(dict(result.outputs))
+
+    ver = await node_gate_registry.record_version(
+        run_id,
+        node_id,
+        node_type=node.type,
+        output=dict(result.outputs),
+        upstream_inputs=latest.upstream_inputs,
+        feedback=feedback.strip(),
+        provenance="ai_regenerated",
+        usage=usage,
+        duration_ms=duration_ms,
+    )
+    await node_gate_registry.mark_awaiting(
+        run_id,
+        node_id,
+        gate_id=gate_id,
+        revision=revision,
+        active_version=ver.version,
+    )
+
+    state.record_node_outputs(node_key, dict(result.outputs))
+    held_map = state.runtime.get(_HELD_NODE_GATES_KEY)
+    if isinstance(held_map, dict) and isinstance(held_map.get(node_key), dict):
+        held_map[node_key]["active_version"] = ver.version
+        held_map[node_key]["revision"] = revision
+    await _checkpoint_state(
+        checkpointer=checkpointer,
+        run_id=run_id,
+        state=state,
+        scheduler=scheduler,
+        max_payload_bytes=max_payload_bytes,
+    )
+
+    gate_hook = getattr(hooks, "on_node_gate_updated", None) if hooks is not None else None
+    if callable(gate_hook):
+        await gate_hook(
+            node_id=node_id,
+            node_type=node.type,
+            gate_id=gate_id,
+            revision=revision,
+            gate_state="AWAITING_GATE",
+            active_version=ver.version,
+            provenance="ai_regenerated",
+            outputs=ver.output,
+            feedback=feedback.strip(),
+            token_usage=usage,
+            duration_ms=duration_ms,
+        )
+    return ver
+
+
+async def approve_gated_node(
+    *,
+    run_id: UUID,
+    node_id: UUID,
+    gate_id: UUID,
+    revision: int,
+    selected_version: int | None,
+    edited_output: dict[str, JsonValue] | None,
+    definition: WorkflowDefinition | dict[str, JsonValue],
+    registry: RuntimeRegistry,
+    checkpointer: Checkpointer,
+    node_gate_registry: NodeGateRegistry,
+    hooks: WorkflowRunHooks | None = None,
+    contracts_root: Path = DEFAULT_CONTRACTS_ROOT,
+    max_payload_bytes: int = 1_048_576,
+    max_loop_iterations: int = 100,
+    max_fan_out_items: int = 1000,
+    max_node_executions_cap: int = 10_000,
+    max_parallel_nodes_cap: int = 32,
+    cancel_registry: CancelRegistry | None = None,
+    pause_registry: PauseRegistry | None = None,
+    credential_resolver: CredentialResolver | None = None,
+    task_dispatcher: TaskDispatcher | None = None,
+    definition_store: DefinitionStore | None = None,
+    agent_runtime: AgentRuntime | None = None,
+) -> WorkflowRunOutcome | None:
+    """Release a held AI node (raw, reverted vN, or human-edited) and resume its branch."""
+    workflow = _parse_definition(definition, contracts_root=contracts_root)
+    ir = get_workflow_ir(workflow)
+    node_key = str(node_id)
+    node = ir.nodes_by_id.get(node_key)
+    if node is None:
+        raise WorkflowRunError(f"Node {node_id} not found in workflow definition")
+
+    gate_state = await node_gate_registry.get(run_id, node_id)
+    if gate_state is None or gate_state.gate_state != "AWAITING_GATE":
+        raise WorkflowRunError(f"Node {node_id} is not currently awaiting gate approval")
+
+    state = await checkpointer.load(thread_id=run_id)
+    if state is None:
+        raise WorkflowRunError(f"No checkpoint found for run_id={run_id}")
+    scheduler = load_scheduler(state)
+    if scheduler is None:
+        raise WorkflowRunError(f"Checkpoint for run_id={run_id} has no scheduler state")
+
+    if edited_output is not None:
+        validated_edit = validate_edited_output(node.type, edited_output)
+        base_ver = await node_gate_registry.get_version(run_id, node_id, gate_state.active_version)
+        chosen = await node_gate_registry.record_version(
+            run_id,
+            node_id,
+            node_type=node.type,
+            output=validated_edit,
+            upstream_inputs=base_ver.upstream_inputs if base_ver else {},
+            provenance="human_edited",
+        )
+    else:
+        target_ver = selected_version or gate_state.active_version
+        chosen = await node_gate_registry.get_version(run_id, node_id, target_ver)
+        if chosen is None:
+            raise WorkflowRunError(f"Output version {target_ver} not found for node {node_id}")
+
+    await node_gate_registry.mark_released(
+        run_id,
+        node_id,
+        gate_id=gate_id,
+        revision=revision,
+        active_version=chosen.version,
+    )
+
+    state.record_node_outputs(node_key, dict(chosen.output))
+    scheduler.mark_produced(node_key, chosen.output.keys())
+
+    # Extend deadline by held duration and enqueue the released node's downstream edges.
+    held_map = state.runtime.get(_HELD_NODE_GATES_KEY)
+    held_entry = held_map.pop(node_key, None) if isinstance(held_map, dict) else None
+    if isinstance(held_entry, dict):
+        held_at = held_entry.get("held_at")
+        raw_deadline = state.runtime.get(RuntimeKeys.DEADLINE)
+        if isinstance(held_at, str) and isinstance(raw_deadline, str):
+            held_duration = max(
+                datetime.now(UTC) - datetime.fromisoformat(held_at), timedelta()
+            )
+            state.runtime[RuntimeKeys.DEADLINE] = (
+                datetime.fromisoformat(raw_deadline) + held_duration
+            ).isoformat()
+
+    for port in chosen.output:
+        for edge in ir.outgoing.get(node_key, {}).get(port, []):
+            _enqueue_if_ready(
+                str(edge.target_node_id),
+                workflow=workflow,
+                nodes_by_id=ir.nodes_by_id,
+                scheduler=scheduler,
+                state=state,
+            )
+
+    await _checkpoint_state(
+        checkpointer=checkpointer,
+        run_id=run_id,
+        state=state,
+        scheduler=scheduler,
+        max_payload_bytes=max_payload_bytes,
+    )
+
+    gate_hook = getattr(hooks, "on_node_gate_updated", None) if hooks is not None else None
+    if callable(gate_hook):
+        await gate_hook(
+            node_id=node_id,
+            node_type=node.type,
+            gate_id=gate_id,
+            revision=revision,
+            gate_state="RELEASED",
+            active_version=chosen.version,
+            provenance=chosen.provenance,
+            outputs=chosen.output,
+        )
+
+    return await continue_workflow_from_checkpoint(
+        definition,
+        run_id=run_id,
+        registry=registry,
+        checkpointer=checkpointer,
+        hooks=hooks,
+        contracts_root=contracts_root,
+        max_payload_bytes=max_payload_bytes,
+        max_loop_iterations=max_loop_iterations,
+        max_fan_out_items=max_fan_out_items,
+        max_node_executions_cap=max_node_executions_cap,
+        max_parallel_nodes_cap=max_parallel_nodes_cap,
+        cancel_registry=cancel_registry,
+        pause_registry=pause_registry,
+        node_gate_registry=node_gate_registry,
+        credential_resolver=credential_resolver,
+        task_dispatcher=task_dispatcher,
+        definition_store=definition_store,
+        agent_runtime=agent_runtime,
+    )
 

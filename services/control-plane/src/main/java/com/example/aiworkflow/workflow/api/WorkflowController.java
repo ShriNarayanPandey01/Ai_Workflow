@@ -2,6 +2,7 @@ package com.example.aiworkflow.workflow.api;
 
 import com.example.aiworkflow.common.pagination.CursorPage;
 import com.example.aiworkflow.security.CurrentUser;
+import com.example.aiworkflow.workflow.application.WorkflowAiService;
 import com.example.aiworkflow.workflow.application.WorkflowDraftService;
 import com.example.aiworkflow.workflow.application.WorkflowPublicationService;
 import jakarta.validation.Valid;
@@ -27,12 +28,17 @@ public class WorkflowController {
 
     private final WorkflowDraftService drafts;
     private final WorkflowPublicationService publication;
+    private final WorkflowAiService aiService;
     private final CurrentUser currentUser;
 
     public WorkflowController(
-            WorkflowDraftService drafts, WorkflowPublicationService publication, CurrentUser currentUser) {
+            WorkflowDraftService drafts,
+            WorkflowPublicationService publication,
+            WorkflowAiService aiService,
+            CurrentUser currentUser) {
         this.drafts = drafts;
         this.publication = publication;
+        this.aiService = aiService;
         this.currentUser = currentUser;
     }
 
@@ -116,6 +122,18 @@ public class WorkflowController {
     @PostMapping("/{workflowId}/validate")
     public WorkflowDtos.ValidateResponse validate(@PathVariable UUID projectId, @PathVariable UUID workflowId) {
         return publication.validate(currentUser.requireUserId(), projectId, workflowId);
+    }
+
+    /**
+     * Generates or iteratively refines a workflow graph preview from plain English using the configured AI provider,
+     * validating and auto-repairing until valid or retry budget is exhausted.
+     */
+    @PostMapping("/{workflowId}/generate")
+    public WorkflowDtos.GenerateWorkflowResponse generate(
+            @PathVariable UUID projectId,
+            @PathVariable UUID workflowId,
+            @Valid @RequestBody WorkflowDtos.GenerateWorkflowRequest request) {
+        return aiService.generate(currentUser.requireUserId(), projectId, workflowId, request);
     }
 
     /**

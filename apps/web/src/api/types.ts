@@ -204,10 +204,17 @@ export type NodeManifest = {
 
 export type ModelCapability = "chat" | "image" | "embedding"
 
+export type ModelPricing = {
+  input_per_1m_usd?: number
+  output_per_1m_usd?: number
+  per_image_usd?: number
+}
+
 export type ModelSpec = {
   id: string
   display_name: string
   default_max_output_tokens?: number
+  pricing?: ModelPricing
 }
 
 export type ModelProvider = {
@@ -245,6 +252,22 @@ export type ExecutionSummary = {
   updatedAt: string
 }
 
+export type GateState = "NONE" | "HOLD_REQUESTED" | "AWAITING_GATE" | "RELEASED"
+
+export type NodeExecutionVersionView = {
+  nodeId: string
+  version: number
+  nodeType: string
+  output: JsonValue
+  feedback?: string | null
+  provenance: "ai_generated" | "ai_regenerated" | "human_edited"
+  promptTokens?: number | null
+  completionTokens?: number | null
+  totalTokens?: number | null
+  durationMs?: number | null
+  createdAt: string
+}
+
 export type NodeExecutionView = {
   nodeId: string
   attempt: number
@@ -252,6 +275,11 @@ export type NodeExecutionView = {
   input?: JsonValue
   output?: JsonValue
   error?: JsonValue
+  gateId?: string | null
+  gateState?: GateState
+  activeVersion?: number
+  provenance?: string | null
+  durationMs?: number | null
 }
 
 export type ExecutionDetail = ExecutionSummary & {
@@ -333,6 +361,18 @@ export type Approval = {
   createdAt: string
 }
 
+export type PendingGate = {
+  runId: string
+  projectId: string
+  workflowId: string
+  nodeId: string
+  gateId?: string | null
+  activeVersion: number
+  provenance?: string | null
+  output?: JsonValue
+  updatedAt: string
+}
+
 export type TaskSummary = {
   taskId: string
   runId: string
@@ -373,3 +413,74 @@ export type ArtifactDownload = {
 }
 
 export type SseConnectionState = "connected" | "reconnecting" | "offline" | "ended"
+
+export type AiChatMessage = {
+  role: "user" | "assistant"
+  content: string
+}
+
+export type GenerateWorkflowRequest = {
+  message: string
+  history?: AiChatMessage[]
+  provider?: string
+  model?: string
+  currentDefinition?: WorkflowDefinition | null
+}
+
+export type GenerateWorkflowResponse = {
+  reply: string
+  summary: string
+  stages: string[]
+  definition: WorkflowDefinition | null
+  hasGraph: boolean
+  valid: boolean
+  errors: ProblemError[]
+  attempts: number
+  provider: string
+  model: string
+}
+
+export type CustomNodeVisibility = "PRIVATE" | "WORKSPACE" | "PUBLIC_CATALOG"
+
+export type HttpConnectorSpec = {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+  urlTemplate: string
+  headerAllowlist?: string[]
+  timeoutSeconds?: number
+  maxResponseBytes?: number
+  maxRedirects?: number
+  requiresHeaderAuth: boolean
+}
+
+export type CustomNode = {
+  id: string
+  projectId: string
+  workspaceId: string
+  nodeType: string
+  displayName: string
+  description: string
+  category: string
+  visibility: CustomNodeVisibility
+  manifest: NodeManifest
+  connectorSpec: {
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+    url_template: string
+    header_allowlist?: string[]
+    timeout_seconds?: number
+    max_response_bytes?: number
+    max_redirects?: number
+    requires_header_auth?: boolean
+  }
+  ownedByProject: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type CreateCustomNodeRequest = {
+  displayName: string
+  description?: string
+  category?: string
+  visibility?: CustomNodeVisibility
+  connector: HttpConnectorSpec
+  manifestOverride?: JsonValue
+}

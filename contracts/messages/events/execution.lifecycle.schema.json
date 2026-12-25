@@ -51,7 +51,7 @@
       "required": ["status", "waiting_reason", "interrupt_id"],
       "properties": {
         "status": { "const": "WAITING" },
-        "waiting_reason": { "type": "string", "enum": ["HUMAN", "TASK"] },
+        "waiting_reason": { "type": "string", "enum": ["HUMAN", "TASK", "NODE_GATE"] },
         "interrupt_id": { "type": "string", "format": "uuid" },
         "approval_id": {
           "oneOf": [

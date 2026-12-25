@@ -20,6 +20,9 @@ from ai_workflow.messaging.envelope import (
     ExecutionSubject,
     MessageEnvelope,
     ParsedExecutionCancel,
+    ParsedExecutionNodeGateApprove,
+    ParsedExecutionNodeGateRegenerate,
+    ParsedExecutionNodeGateSet,
     ParsedExecutionPause,
     ParsedExecutionResume,
     ParsedExecutionStart,
@@ -39,11 +42,14 @@ from ai_workflow.runtime.engine.engine import (
     WorkflowRunPaused,
     WorkflowRunTimedOut,
     WorkflowRunWaiting,
+    approve_gated_node,
     continue_workflow_from_checkpoint,
+    regenerate_gated_node,
     resume_workflow,
     run_workflow,
 )
 from ai_workflow.runtime.graph.scheduler import DEFINITION_KEY, clear_interrupt, get_interrupt
+from ai_workflow.runtime.node_gate import NodeGateRegistry
 from ai_workflow.runtime.pause import PauseRegistry
 from ai_workflow.runtime.persistence.action_keys import PostgresActionKeyStore
 from ai_workflow.runtime.persistence.checkpoint import DEFINITION_HASH_KEY, PostgresCheckpointer
@@ -142,6 +148,7 @@ class ExecutionCommandHandler:
         registry: RuntimeRegistry,
         cancel_registry: CancelRegistry,
         pause_registry: PauseRegistry | None = None,
+        node_gate_registry: NodeGateRegistry | None = None,
         credential_resolver: CredentialResolver | None = None,
         lease_store: RunLeaseStore | None = None,
         definition_store: PostgresDefinitionStore | None = None,
@@ -154,6 +161,7 @@ class ExecutionCommandHandler:
         self._registry = registry
         self._cancel_registry = cancel_registry
         self._pause_registry = pause_registry or PauseRegistry()
+        self._node_gate_registry = node_gate_registry or NodeGateRegistry()
         self._inbox = PostgresInbox(
             pool,
             stale_after=timedelta(seconds=settings.max_run_seconds + 60),
@@ -225,6 +233,15 @@ class ExecutionCommandHandler:
             return
         if message_type == "execution.unpause":
             await self._handle_unpause(raw)
+            return
+        if message_type == "execution.node-gate-set":
+            await self._handle_node_gate_set(raw)
+            return
+        if message_type == "execution.node-gate-approve":
+            await self._handle_node_gate_approve(raw)
+            return
+        if message_type == "execution.node-gate-regenerate":
+            await self._handle_node_gate_regenerate(raw)
             return
         if message_type in {"task.completed", "task.failed"}:
             await self._handle_task_result(raw)
@@ -320,6 +337,7 @@ class ExecutionCommandHandler:
                 "max_parallel_nodes_cap": self._settings.max_parallel_nodes,
                 "cancel_registry": self._cancel_registry,
                 "pause_registry": self._pause_registry,
+                "node_gate_registry": self._node_gate_registry,
                 "credential_resolver": self._credential_resolver,
                 "task_dispatcher": dispatcher,
                 "definition_store": self._definitions,
@@ -449,6 +467,7 @@ class ExecutionCommandHandler:
                 max_parallel_nodes_cap=self._settings.max_parallel_nodes,
                 cancel_registry=self._cancel_registry,
                 pause_registry=self._pause_registry,
+                node_gate_registry=self._node_gate_registry,
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
@@ -718,6 +737,7 @@ class ExecutionCommandHandler:
                     max_parallel_nodes_cap=self._settings.max_parallel_nodes,
                     cancel_registry=self._cancel_registry,
                     pause_registry=self._pause_registry,
+                    node_gate_registry=self._node_gate_registry,
                     credential_resolver=self._credential_resolver,
                     task_dispatcher=dispatcher,
                     definition_store=self._definitions,
@@ -754,6 +774,183 @@ class ExecutionCommandHandler:
             await _publish_outcome(publisher, outcome)
             await self._cancel_registry.clear(parsed.subject.run_id)
 
+        await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+
+    async def _handle_node_gate_set(self, raw: dict[str, Any]) -> None:
+        self._envelope_validator.validate(raw, source="execution.node-gate-set")
+        parsed = ParsedExecutionNodeGateSet.from_document(raw)
+        claim = await self._inbox.claim(
+            message_id=parsed.envelope.message_id,
+            run_id=parsed.subject.run_id,
+            message_type=parsed.envelope.message_type,
+        )
+        if claim is ClaimResult.DUPLICATE_COMPLETED:
+            return
+        if claim is ClaimResult.DUPLICATE_IN_FLIGHT:
+            raise MessageInFlightError(f"Message {parsed.envelope.message_id} is still processing")
+
+        applied = await self._node_gate_registry.apply_hold(
+            parsed.subject.run_id,
+            parsed.payload.node_id,
+            gate_id=parsed.payload.gate_id,
+            revision=parsed.payload.revision,
+            hold=parsed.payload.hold,
+        )
+        if applied:
+            current = await self._node_gate_registry.get(
+                parsed.subject.run_id, parsed.payload.node_id
+            )
+            publisher = EventPublisher(
+                pool=self._pool,
+                channel=self._channel,
+                source_envelope=parsed.envelope,
+                subject=parsed.subject,
+            )
+            await publisher.publish_node_gate_updated(
+                node_id=parsed.payload.node_id,
+                node_type="ai.node",
+                gate_id=parsed.payload.gate_id,
+                revision=parsed.payload.revision,
+                gate_state=current.gate_state if current else ("HOLD_REQUESTED" if parsed.payload.hold else "NONE"),
+                active_version=current.active_version if current else 1,
+            )
+        await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+
+    async def _handle_node_gate_regenerate(self, raw: dict[str, Any]) -> None:
+        self._envelope_validator.validate(raw, source="execution.node-gate-regenerate")
+        parsed = ParsedExecutionNodeGateRegenerate.from_document(raw)
+        claim = await self._inbox.claim(
+            message_id=parsed.envelope.message_id,
+            run_id=parsed.subject.run_id,
+            message_type=parsed.envelope.message_type,
+        )
+        if claim is ClaimResult.DUPLICATE_COMPLETED:
+            return
+        if claim is ClaimResult.DUPLICATE_IN_FLIGHT:
+            raise MessageInFlightError(f"Message {parsed.envelope.message_id} is still processing")
+
+        publisher = EventPublisher(
+            pool=self._pool,
+            channel=self._channel,
+            source_envelope=parsed.envelope,
+            subject=parsed.subject,
+        )
+        checkpointer = PostgresCheckpointer(self._pool)
+        definition = await self._load_definition_from_checkpoint(checkpointer, parsed.subject.run_id)
+        if definition is None:
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            return
+
+        lease_acquired = False
+        try:
+            await self._acquire_lease(parsed.subject.run_id)
+            lease_acquired = True
+            await regenerate_gated_node(
+                run_id=parsed.subject.run_id,
+                node_id=parsed.payload.node_id,
+                gate_id=parsed.payload.gate_id,
+                revision=parsed.payload.revision,
+                feedback=parsed.payload.feedback,
+                definition=definition,
+                registry=self._registry,
+                checkpointer=checkpointer,
+                node_gate_registry=self._node_gate_registry,
+                hooks=PublisherHooks(publisher),
+                contracts_root=self._settings.contracts_root,
+                max_payload_bytes=self._settings.max_payload_bytes,
+                max_node_executions_cap=self._settings.max_node_executions,
+                cancel_registry=self._cancel_registry,
+                credential_resolver=self._credential_resolver,
+                agent_runtime=self._agent_runtime,
+            )
+        except LeaseError:
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            raise
+        except WorkflowRunError as exc:
+            await publisher.publish_node_failed(
+                node_id=parsed.payload.node_id,
+                node_type="ai.node",
+                message=str(exc),
+            )
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            return
+        finally:
+            if lease_acquired:
+                await self._release_lease(parsed.subject.run_id)
+        await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
+
+    async def _handle_node_gate_approve(self, raw: dict[str, Any]) -> None:
+        self._envelope_validator.validate(raw, source="execution.node-gate-approve")
+        parsed = ParsedExecutionNodeGateApprove.from_document(raw)
+        claim = await self._inbox.claim(
+            message_id=parsed.envelope.message_id,
+            run_id=parsed.subject.run_id,
+            message_type=parsed.envelope.message_type,
+        )
+        if claim is ClaimResult.DUPLICATE_COMPLETED:
+            return
+        if claim is ClaimResult.DUPLICATE_IN_FLIGHT:
+            raise MessageInFlightError(f"Message {parsed.envelope.message_id} is still processing")
+
+        publisher = EventPublisher(
+            pool=self._pool,
+            channel=self._channel,
+            source_envelope=parsed.envelope,
+            subject=parsed.subject,
+        )
+        checkpointer = PostgresCheckpointer(self._pool)
+        definition = await self._load_definition_from_checkpoint(checkpointer, parsed.subject.run_id)
+        if definition is None:
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            return
+        dispatcher = RabbitTaskDispatcher(
+            channel=self._channel,
+            source_envelope=parsed.envelope,
+            subject=parsed.subject,
+        )
+        lease_acquired = False
+        try:
+            await self._acquire_lease(parsed.subject.run_id)
+            lease_acquired = True
+            outcome = await approve_gated_node(
+                run_id=parsed.subject.run_id,
+                node_id=parsed.payload.node_id,
+                gate_id=parsed.payload.gate_id,
+                revision=parsed.payload.revision,
+                selected_version=parsed.payload.selected_version,
+                edited_output=parsed.payload.edited_output,
+                definition=definition,
+                registry=self._registry,
+                checkpointer=checkpointer,
+                node_gate_registry=self._node_gate_registry,
+                hooks=PublisherHooks(publisher),
+                contracts_root=self._settings.contracts_root,
+                max_payload_bytes=self._settings.max_payload_bytes,
+                max_loop_iterations=self._settings.max_loop_iterations,
+                max_fan_out_items=self._settings.max_fan_out_items,
+                max_node_executions_cap=self._settings.max_node_executions,
+                max_parallel_nodes_cap=self._settings.max_parallel_nodes,
+                cancel_registry=self._cancel_registry,
+                pause_registry=self._pause_registry,
+                credential_resolver=self._credential_resolver,
+                task_dispatcher=dispatcher,
+                definition_store=self._definitions,
+                agent_runtime=self._agent_runtime,
+            )
+        except LeaseError:
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            raise
+        except WorkflowRunError as exc:
+            await publisher.publish_execution_failed(code="NODE_GATE_FAILED", message=str(exc))
+            await self._inbox.mark_failed(message_id=parsed.envelope.message_id)
+            return
+        finally:
+            if lease_acquired:
+                await self._release_lease(parsed.subject.run_id)
+
+        if outcome is not None:
+            await _publish_outcome(publisher, outcome)
+            await self._cancel_registry.clear(parsed.subject.run_id)
         await self._inbox.mark_completed(message_id=parsed.envelope.message_id)
 
     async def _handle_task_result(self, raw: dict[str, Any]) -> None:
@@ -856,6 +1053,7 @@ class ExecutionCommandHandler:
                 max_parallel_nodes_cap=self._settings.max_parallel_nodes,
                 cancel_registry=self._cancel_registry,
                 pause_registry=self._pause_registry,
+                node_gate_registry=self._node_gate_registry,
                 credential_resolver=self._credential_resolver,
                 task_dispatcher=dispatcher,
                 definition_store=self._definitions,
@@ -919,6 +1117,7 @@ def build_execution_handler(
     channel: aio_pika.abc.AbstractChannel,
     cancel_registry: CancelRegistry | None = None,
     pause_registry: PauseRegistry | None = None,
+    node_gate_registry: NodeGateRegistry | None = None,
     registry: RuntimeRegistry | None = None,
     credential_resolver: CredentialResolver | None = None,
 ) -> ExecutionCommandHandler:
@@ -946,6 +1145,7 @@ def build_execution_handler(
         registry=built_registry,
         cancel_registry=cancel_registry or CancelRegistry(),
         pause_registry=pause_registry or PauseRegistry(pool),
+        node_gate_registry=node_gate_registry or NodeGateRegistry(pool),
         credential_resolver=credential_resolver,
         lease_store=RunLeaseStore(pool),
         definition_store=PostgresDefinitionStore(pool),

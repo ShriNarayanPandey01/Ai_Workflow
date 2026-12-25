@@ -98,6 +98,41 @@ public class ExecutionController {
         return executions.unpause(currentUser.requireUserId(), projectId, runId);
     }
 
+    @PostMapping("/api/v1/projects/{projectId}/executions/{runId}/nodes/{nodeId}/hold")
+    public ExecutionDtos.NodeExecutionView holdNodeGate(
+            @PathVariable UUID projectId,
+            @PathVariable UUID runId,
+            @PathVariable UUID nodeId,
+            @RequestBody ExecutionDtos.HoldNodeGateRequest request) {
+        return executions.holdNodeGate(currentUser.requireUserId(), projectId, runId, nodeId, request.hold());
+    }
+
+    @PostMapping("/api/v1/projects/{projectId}/executions/{runId}/nodes/{nodeId}/gate/approve")
+    public ExecutionDtos.NodeExecutionView approveNodeGate(
+            @PathVariable UUID projectId,
+            @PathVariable UUID runId,
+            @PathVariable UUID nodeId,
+            @RequestBody(required = false) ExecutionDtos.ApproveNodeGateRequest request) {
+        return executions.approveNodeGate(currentUser.requireUserId(), projectId, runId, nodeId, request);
+    }
+
+    @PostMapping("/api/v1/projects/{projectId}/executions/{runId}/nodes/{nodeId}/gate/regenerate")
+    public ExecutionDtos.NodeExecutionView regenerateNodeGate(
+            @PathVariable UUID projectId,
+            @PathVariable UUID runId,
+            @PathVariable UUID nodeId,
+            @Valid @RequestBody ExecutionDtos.RegenerateNodeGateRequest request) {
+        return executions.regenerateNodeGate(currentUser.requireUserId(), projectId, runId, nodeId, request);
+    }
+
+    @GetMapping("/api/v1/projects/{projectId}/executions/{runId}/nodes/{nodeId}/versions")
+    public java.util.List<ExecutionDtos.NodeExecutionVersionView> listNodeVersions(
+            @PathVariable UUID projectId,
+            @PathVariable UUID runId,
+            @PathVariable UUID nodeId) {
+        return executions.listNodeVersions(currentUser.requireUserId(), projectId, runId, nodeId);
+    }
+
     /**
      * Opens a Server-Sent Events (SSE) stream of execution lifecycle events, replaying missed events if {@code Last-Event-ID} is provided.
      *

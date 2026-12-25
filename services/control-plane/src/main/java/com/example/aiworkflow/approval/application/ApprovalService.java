@@ -2,6 +2,7 @@ package com.example.aiworkflow.approval.application;
 
 import com.example.aiworkflow.approval.api.ApprovalDtos.ApprovalResponse;
 import com.example.aiworkflow.approval.api.ApprovalDtos.DecisionRequest;
+import com.example.aiworkflow.approval.api.ApprovalDtos.PendingGateResponse;
 import com.example.aiworkflow.approval.persistence.ApprovalRequestEntity;
 import com.example.aiworkflow.approval.persistence.ApprovalRequestRepository;
 import com.example.aiworkflow.audit.application.AuditService;
@@ -9,6 +10,9 @@ import com.example.aiworkflow.auth.persistence.WorkspaceMembershipRepository;
 import com.example.aiworkflow.common.problem.ProblemException;
 import com.example.aiworkflow.execution.application.ExecutionService;
 import com.example.aiworkflow.execution.persistence.ExecutionEntity;
+import com.example.aiworkflow.execution.persistence.ExecutionRepository;
+import com.example.aiworkflow.execution.persistence.NodeExecutionEntity;
+import com.example.aiworkflow.execution.persistence.NodeExecutionRepository;
 import com.example.aiworkflow.messaging.envelope.EnvelopeFactory;
 import com.example.aiworkflow.messaging.outbox.OutboxWriter;
 import com.example.aiworkflow.project.application.ProjectService;
@@ -30,6 +34,8 @@ public class ApprovalService {
     private final ApprovalRequestRepository approvals;
     private final ProjectService projects;
     private final ExecutionService executions;
+    private final ExecutionRepository executionRepository;
+    private final NodeExecutionRepository nodeExecutions;
     private final WorkspaceMembershipRepository memberships;
     private final EnvelopeFactory envelopes;
     private final OutboxWriter outbox;
@@ -41,6 +47,8 @@ public class ApprovalService {
             ApprovalRequestRepository approvals,
             ProjectService projects,
             ExecutionService executions,
+            ExecutionRepository executionRepository,
+            NodeExecutionRepository nodeExecutions,
             WorkspaceMembershipRepository memberships,
             EnvelopeFactory envelopes,
             OutboxWriter outbox,
@@ -50,6 +58,8 @@ public class ApprovalService {
         this.approvals = approvals;
         this.projects = projects;
         this.executions = executions;
+        this.executionRepository = executionRepository;
+        this.nodeExecutions = nodeExecutions;
         this.memberships = memberships;
         this.envelopes = envelopes;
         this.outbox = outbox;
@@ -72,6 +82,39 @@ public class ApprovalService {
         List<ApprovalResponse> result = new ArrayList<>();
         for (ApprovalRequestEntity row : rows) {
             result.add(toResponse(row));
+        }
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public List<PendingGateResponse> listPendingGates(UUID userId, UUID projectId) {
+        if (projectId != null) {
+            projects.requireMember(userId, projectId);
+        }
+        List<NodeExecutionEntity> waiting = nodeExecutions.findByGateState("AWAITING_GATE");
+        List<PendingGateResponse> result = new ArrayList<>();
+        for (NodeExecutionEntity node : waiting) {
+            ExecutionEntity run = executionRepository.findById(node.getExecutionId()).orElse(null);
+            if (run == null) {
+                continue;
+            }
+            if (projectId != null) {
+                if (!projectId.equals(run.getProjectId())) {
+                    continue;
+                }
+            } else if (!memberships.existsByIdWorkspaceIdAndIdUserId(run.getWorkspaceId(), userId)) {
+                continue;
+            }
+            result.add(new PendingGateResponse(
+                    run.getId(),
+                    run.getProjectId(),
+                    run.getWorkflowId(),
+                    node.getNodeId(),
+                    node.getGateId(),
+                    node.getActiveVersion(),
+                    node.getProvenance(),
+                    parse(node.getOutputJson()),
+                    node.getFinishedAt() != null ? node.getFinishedAt() : run.getUpdatedAt()));
         }
         return result;
     }
