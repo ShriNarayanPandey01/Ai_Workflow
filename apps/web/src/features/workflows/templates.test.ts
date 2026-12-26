@@ -10,8 +10,8 @@ describe("WORKFLOW_TEMPLATES", () => {
     })
   })
 
-  it("provides Blank plus 5 wired starter templates with valid unique node/edge references", () => {
-    expect(WORKFLOW_TEMPLATES.length).toBe(6)
+  it("provides Blank plus 6 wired starter templates with valid unique node/edge references", () => {
+    expect(WORKFLOW_TEMPLATES.length).toBe(7)
 
     for (const template of WORKFLOW_TEMPLATES) {
       const def = template.build("11111111-1111-4111-8111-111111111111", template.name)

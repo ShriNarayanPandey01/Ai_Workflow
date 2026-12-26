@@ -10,6 +10,8 @@ import com.example.aiworkflow.execution.persistence.ExecutionEventRepository;
 import com.example.aiworkflow.execution.persistence.ExecutionRepository;
 import com.example.aiworkflow.execution.persistence.NodeExecutionEntity;
 import com.example.aiworkflow.execution.persistence.NodeExecutionRepository;
+import com.example.aiworkflow.execution.persistence.NodeExecutionVersionEntity;
+import com.example.aiworkflow.execution.persistence.NodeExecutionVersionRepository;
 import com.example.aiworkflow.messaging.MessagingNames;
 import com.example.aiworkflow.messaging.inbox.ConsumedMessageEntity;
 import com.example.aiworkflow.messaging.inbox.ConsumedMessageRepository;
@@ -21,6 +23,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,34 +37,68 @@ public class ExecutionProjector {
     private final ExecutionRepository executions;
     private final ExecutionEventRepository events;
     private final NodeExecutionRepository nodes;
+    private final NodeExecutionVersionRepository nodeVersions;
     private final ApprovalRequestRepository approvals;
     private final DocumentProjector documents;
     private final TaskProjector tasks;
     private final ArtifactProjectionService artifacts;
     private final ExecutionSseHub sse;
     private final Clock clock;
+    private final GateNotificationService notifications;
 
     public ExecutionProjector(
             ConsumedMessageRepository inbox,
             ExecutionRepository executions,
             ExecutionEventRepository events,
             NodeExecutionRepository nodes,
+            NodeExecutionVersionRepository nodeVersions,
             ApprovalRequestRepository approvals,
             DocumentProjector documents,
             TaskProjector tasks,
             ArtifactProjectionService artifacts,
             ExecutionSseHub sse,
             Clock clock) {
+        this(
+                inbox,
+                executions,
+                events,
+                nodes,
+                nodeVersions,
+                approvals,
+                documents,
+                tasks,
+                artifacts,
+                sse,
+                clock,
+                null);
+    }
+
+    @Autowired
+    public ExecutionProjector(
+            ConsumedMessageRepository inbox,
+            ExecutionRepository executions,
+            ExecutionEventRepository events,
+            NodeExecutionRepository nodes,
+            NodeExecutionVersionRepository nodeVersions,
+            ApprovalRequestRepository approvals,
+            DocumentProjector documents,
+            TaskProjector tasks,
+            ArtifactProjectionService artifacts,
+            ExecutionSseHub sse,
+            Clock clock,
+            GateNotificationService notifications) {
         this.inbox = inbox;
         this.executions = executions;
         this.events = events;
         this.nodes = nodes;
+        this.nodeVersions = nodeVersions;
         this.approvals = approvals;
         this.documents = documents;
         this.tasks = tasks;
         this.artifacts = artifacts;
         this.sse = sse;
         this.clock = clock;
+        this.notifications = notifications;
     }
 
     public enum Result {
@@ -147,6 +184,13 @@ public class ExecutionProjector {
                 }
                 if ("HUMAN".equals(reason)) {
                     persistApproval(run, payload, envelope, now);
+                    if (notifications != null) {
+                        UUID nodeUuid = payload.hasNonNull("node_id")
+                                ? UUID.fromString(payload.get("node_id").asText())
+                                : null;
+                        notifications.notifyWaiting(
+                                run.getProjectId(), run.getId(), nodeUuid, "HUMAN", null);
+                    }
                 }
             }
             case "execution.completed" -> {
@@ -191,6 +235,7 @@ public class ExecutionProjector {
                 }
             }
             case "node.started", "node.completed", "node.failed" -> upsertNode(run.getId(), envelope, payload, now);
+            case "node.gate-updated" -> applyNodeGateUpdate(run.getId(), envelope, payload, now);
             default -> log.debug("ignored event type {}", type);
         }
     }
@@ -268,6 +313,90 @@ public class ExecutionProjector {
             }
         }
         nodes.save(node);
+    }
+
+    private void applyNodeGateUpdate(UUID runId, JsonNode envelope, JsonNode payload, Instant now) {
+        UUID nodeId = UUID.fromString(envelope.path("subject").path("node_id").asText());
+        int revision = payload.path("revision").asInt(0);
+        int activeVersion = payload.path("active_version").asInt(1);
+        String gateState = payload.path("gate_state").asText("NONE");
+        String provenance = payload.hasNonNull("provenance") ? payload.get("provenance").asText() : null;
+        Long durationMs = payload.hasNonNull("duration_ms") ? payload.get("duration_ms").asLong() : null;
+
+        NodeExecutionEntity node = nodes.findByExecutionIdAndNodeIdAndAttempt(runId, nodeId, 1)
+                .orElseGet(() -> {
+                    NodeExecutionEntity created = new NodeExecutionEntity();
+                    created.setId(UUID.randomUUID());
+                    created.setExecutionId(runId);
+                    created.setNodeId(nodeId);
+                    created.setAttempt(1);
+                    created.setStatus("SUCCEEDED");
+                    return created;
+                });
+
+        if (revision >= node.getGateRevision()) {
+            if (payload.hasNonNull("gate_id")) {
+                node.setGateId(UUID.fromString(payload.get("gate_id").asText()));
+            }
+            node.setGateRevision(revision);
+            node.setGateState(gateState);
+            node.setActiveVersion(activeVersion);
+            if (provenance != null) {
+                node.setProvenance(provenance);
+            }
+            if (durationMs != null) {
+                node.setDurationMs(durationMs);
+            }
+            if (payload.hasNonNull("outputs")) {
+                node.setOutputJson(payload.get("outputs").toString());
+            }
+            if ("AWAITING_GATE".equals(gateState)) {
+                node.setStatus("WAITING");
+                if (notifications != null) {
+                    executions.findById(runId).ifPresent(run -> notifications.notifyWaiting(
+                            run.getProjectId(),
+                            runId,
+                            nodeId,
+                            "NODE_GATE",
+                            "v" + activeVersion + " ready for review"));
+                }
+            } else if ("RELEASED".equals(gateState)) {
+                node.setStatus("SUCCEEDED");
+            }
+            nodes.save(node);
+        }
+
+        if (payload.hasNonNull("outputs") && provenance != null) {
+            boolean exists = nodeVersions
+                    .findByExecutionIdAndNodeIdAndVersion(runId, nodeId, activeVersion)
+                    .isPresent();
+            if (!exists) {
+                NodeExecutionVersionEntity version = new NodeExecutionVersionEntity();
+                version.setId(UUID.randomUUID());
+                version.setExecutionId(runId);
+                version.setNodeId(nodeId);
+                version.setVersion(activeVersion);
+                version.setNodeType(payload.path("node_type").asText("ai.node"));
+                version.setOutputJson(payload.get("outputs").toString());
+                version.setFeedback(payload.hasNonNull("feedback") ? payload.get("feedback").asText() : null);
+                version.setProvenance(provenance);
+                JsonNode usage = payload.path("token_usage");
+                if (usage.isObject()) {
+                    if (usage.hasNonNull("prompt_tokens")) {
+                        version.setPromptTokens(usage.get("prompt_tokens").asInt());
+                    }
+                    if (usage.hasNonNull("completion_tokens")) {
+                        version.setCompletionTokens(usage.get("completion_tokens").asInt());
+                    }
+                    if (usage.hasNonNull("total_tokens")) {
+                        version.setTotalTokens(usage.get("total_tokens").asInt());
+                    }
+                }
+                version.setDurationMs(durationMs);
+                version.setCreatedAt(now);
+                nodeVersions.save(version);
+            }
+        }
     }
 
     private void transition(ExecutionEntity run, String target) {

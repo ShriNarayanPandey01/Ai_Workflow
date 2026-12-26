@@ -53,10 +53,32 @@
         "estimated_cost": { "type": ["number", "null"], "minimum": 0 },
         "duration_ms": { "type": "integer", "minimum": 0 },
         "finished_at": { "type": "string", "format": "date-time" },
+        "gate_state": { "type": "string", "enum": ["NONE", "HOLD_REQUESTED", "AWAITING_GATE", "RELEASED"] },
+        "active_version": { "type": "integer", "minimum": 1 },
+        "provenance": { "type": "string", "enum": ["ai_generated", "ai_regenerated", "human_edited"] },
         "artifact_refs": {
           "type": "array",
           "items": { "type": "string", "format": "uuid" }
         }
+      }
+    },
+    "nodeGateUpdated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "node_type", "gate_id", "revision", "gate_state", "active_version"],
+      "properties": {
+        "node_id": { "type": "string", "format": "uuid" },
+        "node_type": { "type": "string" },
+        "gate_id": { "type": "string", "format": "uuid" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "gate_state": { "type": "string", "enum": ["NONE", "HOLD_REQUESTED", "AWAITING_GATE", "RELEASED"] },
+        "active_version": { "type": "integer", "minimum": 1 },
+        "provenance": { "type": ["string", "null"], "enum": ["ai_generated", "ai_regenerated", "human_edited", null] },
+        "outputs": { "$ref": "#/$defs/redactedJson" },
+        "feedback": { "type": ["string", "null"] },
+        "token_usage": { "$ref": "#/$defs/tokenUsage" },
+        "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "occurred_at": { "type": "string", "format": "date-time" }
       }
     },
     "nodeFailed": {
@@ -78,6 +100,7 @@
   "oneOf": [
     { "$ref": "#/$defs/nodeStarted" },
     { "$ref": "#/$defs/nodeCompleted" },
-    { "$ref": "#/$defs/nodeFailed" }
+    { "$ref": "#/$defs/nodeFailed" },
+    { "$ref": "#/$defs/nodeGateUpdated" }
   ]
 }

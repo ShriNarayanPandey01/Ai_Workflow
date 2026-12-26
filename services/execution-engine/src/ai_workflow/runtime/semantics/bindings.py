@@ -169,10 +169,12 @@ def resolve_available_inputs(
     Skips bindings whose source port has not been produced yet, which allows
     partially-ready nodes to run when only some inputs are available.
 
-    When multiple bindings target the same port and ``production_order`` is
-    provided, selects the binding whose ``(source_node_id, source_port)``
-    has the highest sequence number. This disambiguates loop back-edges where
-    both the initial and iterated values are reachable.
+    When multiple bindings target the same ``(target_port, target_path)`` and
+    ``production_order`` is provided, selects the binding whose
+    ``(source_node_id, source_port)`` has the highest sequence number. This
+    disambiguates loop back-edges while still allowing distinct upstream nodes
+    to populate separate sub-paths (e.g. ``/topic`` and ``/style``) on the same
+    object input port.
     """
     if production_order is None:
         return _resolve_bindings(
@@ -182,19 +184,19 @@ def resolve_available_inputs(
             multiple_ports=multiple_ports,
         )
 
-    by_port: dict[str, list[ResolvedBinding]] = {}
-    for binding in bindings:
-        by_port.setdefault(binding.target_port, []).append(binding)
-
-    selected: list[ResolvedBinding] = []
     accumulate_ports = multiple_ports or set()
-    for port_name, port_bindings in by_port.items():
-        if port_name in accumulate_ports:
-            selected.extend(port_bindings)
+    by_slot: dict[tuple[str, str], list[ResolvedBinding]] = {}
+    selected: list[ResolvedBinding] = []
+    for binding in bindings:
+        if binding.target_port in accumulate_ports:
+            selected.append(binding)
             continue
+        by_slot.setdefault((binding.target_port, binding.target_path), []).append(binding)
+
+    for slot_bindings in by_slot.values():
         available = [
             binding
-            for binding in port_bindings
+            for binding in slot_bindings
             if binding.source_port
             in node_outputs.get(binding.source_node_id, {})
         ]

@@ -14,25 +14,30 @@
           {
             "id": "muse-ember-1.1",
             "display_name": "Muse Ember 1.1",
-            "default_max_output_tokens": 4096
+            "default_max_output_tokens": 4096,
+            "pricing": { "input_per_1m_usd": 0.25, "output_per_1m_usd": 1.0 }
           },
           {
             "id": "muse-spark-1.3",
-            "display_name": "Muse Spark 1.3"
+            "display_name": "Muse Spark 1.3",
+            "pricing": { "input_per_1m_usd": 0.15, "output_per_1m_usd": 0.6 }
           },
           {
             "id": "muse-wonder-1.0",
-            "display_name": "Muse Wonder 1.0"
+            "display_name": "Muse Wonder 1.0",
+            "pricing": { "input_per_1m_usd": 1.5, "output_per_1m_usd": 6.0 }
           }
         ],
         "image": [
           {
             "id": "muse-image-2.0",
-            "display_name": "Muse Image 2.0"
+            "display_name": "Muse Image 2.0",
+            "pricing": { "per_image_usd": 0.04 }
           },
           {
             "id": "muse-image-1.0",
-            "display_name": "Muse Image 1.0"
+            "display_name": "Muse Image 1.0",
+            "pricing": { "per_image_usd": 0.02 }
           }
         ]
       }
@@ -51,17 +56,20 @@
         "chat": [
           {
             "id": "gemini-3.5-flash",
-            "display_name": "Gemini 3.5 Flash"
+            "display_name": "Gemini 3.5 Flash",
+            "pricing": { "input_per_1m_usd": 0.3, "output_per_1m_usd": 1.2 }
           }
         ],
         "image": [
           {
             "id": "gemini-3.1-flash-image",
-            "display_name": "Nano Banana (Gemini 3.1 Flash Image)"
+            "display_name": "Nano Banana (Gemini 3.1 Flash Image)",
+            "pricing": { "per_image_usd": 0.04 }
           },
           {
             "id": "gemini-2.5-flash-image",
-            "display_name": "Nano Banana (Gemini 2.5 Flash Image)"
+            "display_name": "Nano Banana (Gemini 2.5 Flash Image)",
+            "pricing": { "per_image_usd": 0.03 }
           }
         ],
         "embedding": [
@@ -84,13 +92,15 @@
         "chat": [
           {
             "id": "gpt-4o-mini",
-            "display_name": "GPT-4o mini"
+            "display_name": "GPT-4o mini",
+            "pricing": { "input_per_1m_usd": 0.15, "output_per_1m_usd": 0.6 }
           }
         ],
         "image": [
           {
             "id": "gpt-image-1",
-            "display_name": "GPT Image 1"
+            "display_name": "GPT Image 1",
+            "pricing": { "per_image_usd": 0.04 }
           }
         ]
       }
@@ -108,7 +118,8 @@
         "chat": [
           {
             "id": "deepseek/deepseek-v4-pro",
-            "display_name": "DeepSeek V4 Pro"
+            "display_name": "DeepSeek V4 Pro",
+            "pricing": { "input_per_1m_usd": 0.55, "output_per_1m_usd": 2.2 }
           }
         ]
       }

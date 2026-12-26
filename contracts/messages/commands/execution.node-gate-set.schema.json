@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-workflow.local/contracts/messages/commands/execution.node-gate-set.schema.json",
+  "title": "ExecutionNodeGateSetPayload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gate_id", "node_id", "revision", "hold", "requested_by"],
+  "properties": {
+    "gate_id": { "type": "string", "format": "uuid" },
+    "node_id": { "type": "string", "format": "uuid" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "hold": { "type": "boolean" },
+    "requested_by": { "type": "string", "format": "uuid" }
+  }
+}

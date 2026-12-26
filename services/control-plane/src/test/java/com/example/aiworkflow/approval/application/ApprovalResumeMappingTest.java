@@ -61,6 +61,8 @@ class ApprovalResumeMappingTest {
                 approvals,
                 projects,
                 executions,
+                null,
+                null,
                 memberships,
                 new EnvelopeFactory(mapper),
                 outbox,

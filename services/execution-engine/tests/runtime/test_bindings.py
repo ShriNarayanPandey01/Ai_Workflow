@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from ai_workflow.contracts.workflow.definition import InputBinding, WorkflowEdge, WorkflowNode
 from ai_workflow.runtime.semantics.bindings import (
+    ResolvedBinding,
     bindings_for_node,
     infer_pass_through_bindings,
     is_valid_json_pointer,
+    resolve_available_inputs,
     resolve_inputs,
 )
 
@@ -155,3 +157,31 @@ def test_is_valid_json_pointer() -> None:
     assert is_valid_json_pointer("/a~1b")
     assert not is_valid_json_pointer("order_id")
     assert not is_valid_json_pointer("/foo~")
+
+
+def test_resolve_available_inputs_merges_distinct_target_paths_and_picks_latest_on_same_path() -> (
+    None
+):
+    bindings = [
+        ResolvedBinding("variables", "/topic", "n1", "value", "/topic", "user"),
+        ResolvedBinding("variables", "/style", "n2", "value", "/style", "user"),
+        ResolvedBinding("variables", "/topic", "n3", "value", "/topic", "user"),
+    ]
+    node_outputs = {
+        "n1": {"value": {"topic": "old topic"}},
+        "n2": {"value": {"style": "punchy"}},
+        "n3": {"value": {"topic": "new topic"}},
+    }
+    production_order = {
+        ("n1", "value"): 1,
+        ("n2", "value"): 2,
+        ("n3", "value"): 3,
+    }
+
+    inputs = resolve_available_inputs(
+        bindings,
+        node_outputs,
+        production_order=production_order,
+    )
+
+    assert inputs == {"variables": {"topic": "new topic", "style": "punchy"}}

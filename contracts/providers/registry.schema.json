@@ -19,6 +19,15 @@
       "type": "string",
       "enum": ["chat", "image", "embedding"]
     },
+    "modelPricing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input_per_1m_usd": { "type": "number", "minimum": 0 },
+        "output_per_1m_usd": { "type": "number", "minimum": 0 },
+        "per_image_usd": { "type": "number", "minimum": 0 }
+      }
+    },
     "modelSpec": {
       "type": "object",
       "additionalProperties": false,
@@ -26,7 +35,8 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "default_max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 128000 }
+        "default_max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 128000 },
+        "pricing": { "$ref": "#/$defs/modelPricing" }
       }
     },
     "provider": {

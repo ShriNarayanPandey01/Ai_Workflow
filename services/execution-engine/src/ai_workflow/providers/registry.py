@@ -33,6 +33,7 @@ class ModelSpec:
     id: str
     display_name: str
     default_max_output_tokens: int | None = None
+    pricing: dict[str, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,11 @@ class ProviderRegistry:
                         default_max_output_tokens=(
                             int(entry["default_max_output_tokens"])
                             if entry.get("default_max_output_tokens") is not None
+                            else None
+                        ),
+                        pricing=(
+                            {k: float(v) for k, v in entry["pricing"].items()}
+                            if isinstance(entry.get("pricing"), dict)
                             else None
                         ),
                     )

@@ -8,6 +8,7 @@ import {
   LogOut,
   PanelLeft,
   PlayCircle,
+  Plug,
   ShieldCheck,
   Timer,
   Workflow,
@@ -16,6 +17,7 @@ import { useState } from "react"
 import { approvalApi, authApi, projectApi } from "@/api/resources"
 import { useAuth } from "@/app/AuthProvider"
 import { Button } from "@/components/ui/button"
+import { useUiMode } from "@/lib/uiMode"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,6 +37,7 @@ const NAV = [
   { to: "runs", label: "Runs", icon: PlayCircle },
   { to: "datasets", label: "Datasets", icon: Boxes },
   { to: "credentials", label: "Credentials", icon: KeyRound },
+  { to: "connectors", label: "Connectors", icon: Plug },
   { to: "triggers", label: "Triggers", icon: Timer },
   { to: "approvals", label: "Approvals", icon: ShieldCheck, global: true },
   { to: "tasks", label: "Tasks", icon: GitBranch },
@@ -46,9 +49,13 @@ export const AppShell = () => {
   const location = useLocation()
   const { projectId } = useParams()
   const [expanded, setExpanded] = useState(false)
+  const { mode, setMode } = useUiMode()
   const projects = useQuery({ queryKey: ["projects"], queryFn: projectApi.list })
   const approvals = useQuery({ queryKey: ["approvals"], queryFn: () => approvalApi.list() })
-  const pendingCount = approvals.data?.filter((item) => item.status === "PENDING").length ?? 0
+  const gates = useQuery({ queryKey: ["pending-gates"], queryFn: () => approvalApi.listGates(), refetchInterval: 6000 })
+  const pendingCount =
+    (approvals.data?.filter((item) => item.status === "PENDING").length ?? 0) +
+    (gates.data?.length ?? 0)
 
   const handleLogout = async () => {
     try {
@@ -159,23 +166,57 @@ export const AppShell = () => {
               </SelectContent>
             </Select>
           </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="font-mono text-xs" aria-label="User menu">
-                {user?.email}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{user?.displayName}</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void handleLogout()}>
-                  <LogOut />
-                  Log out
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <div className="flex items-center gap-2.5">
+            <div
+              role="group"
+              aria-label="Interface mode"
+              className="flex items-center rounded-lg border bg-muted/40 p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                aria-pressed={mode === "simple"}
+                onClick={() => setMode("simple")}
+                className={cn(
+                  "rounded-md px-2 py-1 font-medium transition-colors",
+                  mode === "simple"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Simple
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "pro"}
+                onClick={() => setMode("pro")}
+                className={cn(
+                  "rounded-md px-2 py-1 font-medium transition-colors",
+                  mode === "pro"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Pro
+              </button>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" className="font-mono text-xs" aria-label="User menu">
+                  {user?.email}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{user?.displayName}</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void handleLogout()}>
+                    <LogOut />
+                    Log out
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </header>
         <main id="main" className="min-h-0 flex-1 overflow-auto p-6">
           <Outlet />

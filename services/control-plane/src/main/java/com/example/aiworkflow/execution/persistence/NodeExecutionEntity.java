@@ -59,6 +59,24 @@ public class NodeExecutionEntity {
     @Column(name = "estimated_cost")
     private BigDecimal estimatedCost;
 
+    @Column(name = "gate_id")
+    private UUID gateId;
+
+    @Column(name = "gate_revision", nullable = false)
+    private int gateRevision;
+
+    @Column(name = "gate_state", nullable = false)
+    private String gateState = "NONE";
+
+    @Column(name = "active_version", nullable = false)
+    private int activeVersion = 1;
+
+    @Column(name = "provenance")
+    private String provenance;
+
+    @Column(name = "duration_ms")
+    private Long durationMs;
+
     public UUID getId() {
         return id;
     }
@@ -169,5 +187,53 @@ public class NodeExecutionEntity {
 
     public BigDecimal getEstimatedCost() {
         return estimatedCost;
+    }
+
+    public UUID getGateId() {
+        return gateId;
+    }
+
+    public void setGateId(UUID gateId) {
+        this.gateId = gateId;
+    }
+
+    public int getGateRevision() {
+        return gateRevision;
+    }
+
+    public void setGateRevision(int gateRevision) {
+        this.gateRevision = gateRevision;
+    }
+
+    public String getGateState() {
+        return gateState;
+    }
+
+    public void setGateState(String gateState) {
+        this.gateState = gateState;
+    }
+
+    public int getActiveVersion() {
+        return activeVersion;
+    }
+
+    public void setActiveVersion(int activeVersion) {
+        this.activeVersion = activeVersion;
+    }
+
+    public String getProvenance() {
+        return provenance;
+    }
+
+    public void setProvenance(String provenance) {
+        this.provenance = provenance;
+    }
+
+    public Long getDurationMs() {
+        return durationMs;
+    }
+
+    public void setDurationMs(Long durationMs) {
+        this.durationMs = durationMs;
     }
 }

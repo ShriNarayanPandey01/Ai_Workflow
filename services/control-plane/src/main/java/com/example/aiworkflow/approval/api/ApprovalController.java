@@ -37,6 +37,11 @@ public class ApprovalController {
         return approvals.list(currentUser.requireUserId(), projectId);
     }
 
+    @GetMapping("/api/v1/approvals/gates")
+    public List<ApprovalDtos.PendingGateResponse> listPendingGates(@RequestParam(required = false) UUID projectId) {
+        return approvals.listPendingGates(currentUser.requireUserId(), projectId);
+    }
+
     /**
      * Submits an approve or reject decision for a paused execution approval gate and notifies the execution plane.
      *

@@ -14,6 +14,7 @@ import com.example.aiworkflow.execution.persistence.ExecutionEntity;
 import com.example.aiworkflow.execution.persistence.ExecutionEventRepository;
 import com.example.aiworkflow.execution.persistence.ExecutionRepository;
 import com.example.aiworkflow.execution.persistence.NodeExecutionRepository;
+import com.example.aiworkflow.execution.persistence.NodeExecutionVersionRepository;
 import com.example.aiworkflow.messaging.envelope.EnvelopeFactory;
 import com.example.aiworkflow.messaging.inbox.ConsumedMessageRepository;
 import com.example.aiworkflow.messaging.outbox.OutboxWriter;
@@ -70,6 +71,7 @@ class ExecutionPauseTest {
 
     @BeforeEach
     void setup() {
+        NodeExecutionVersionRepository nodeVersions = mock(NodeExecutionVersionRepository.class);
         executionService = new ExecutionService(
                 projects,
                 null,
@@ -77,6 +79,7 @@ class ExecutionPauseTest {
                 null,
                 executions,
                 nodes,
+                nodeVersions,
                 events,
                 null,
                 null,
@@ -92,6 +95,7 @@ class ExecutionPauseTest {
                 executions,
                 events,
                 nodes,
+                nodeVersions,
                 mock(ApprovalRequestRepository.class),
                 mock(DocumentProjector.class),
                 mock(TaskProjector.class),

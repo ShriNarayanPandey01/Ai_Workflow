@@ -77,6 +77,8 @@ services:
       AIW_S3_ACCESS_KEY: aiw
       AIW_S3_SECRET_KEY: aiwsecret
       AIW_S3_REGION: us-east-1
+      AIW_EXECUTION_API_URL: ${AIW_EXECUTION_API_URL:-http://execution-api:8080}
+      AIW_EXECUTION_API_AUTH_TOKEN: ${AIW_INTERNAL_AUTH_TOKEN:-development-only-jwt-secret-must-be-at-least-32-bytes}
     ports:
       - "8080:8080"
     volumes:
@@ -141,10 +143,12 @@ services:
     build:
       context: ./services/execution-engine
     environment:
+      <<: *ai-env
       AIW_DATABASE_URL: postgresql://aiw:aiw@postgres:5432/aiw
       AIW_RABBITMQ_URL: amqp://aiw:aiw@rabbitmq:5672/
       AIW_SERVICE_ROLE: execution-api
       AIW_CONTRACTS_ROOT: /contracts
+      AIW_INTERNAL_AUTH_TOKEN: ${AIW_INTERNAL_AUTH_TOKEN:-development-only-jwt-secret-must-be-at-least-32-bytes}
     volumes:
       - ./services/execution-engine/src:/app/src:ro
       - ./services/execution-engine/sql:/app/sql:ro

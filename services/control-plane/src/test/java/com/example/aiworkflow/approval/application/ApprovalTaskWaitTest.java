@@ -58,6 +58,8 @@ class ApprovalTaskWaitTest {
                 approvals,
                 projects,
                 executions,
+                null,
+                null,
                 memberships,
                 new EnvelopeFactory(mapper),
                 outbox,

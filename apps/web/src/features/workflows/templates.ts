@@ -7,6 +7,7 @@ export type WorkflowTemplateId =
   | "human-approval-loop"
   | "parallel-batch"
   | "youtube-storyboard"
+  | "daily-research-brief"
 
 export type WorkflowTemplate = {
   id: WorkflowTemplateId
@@ -368,11 +369,19 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
               "Propose 1 viral YouTube video idea for topic: '{{topic}}' targeting {{target_audience}}. Keep it under 100 words with Title, Hook, and Angle.",
             required_variables: ["topic", "target_audience"],
           }),
-          mkNode(M1, "ai.chat-model@1", 860, 60, "Idea Generator", {
-            model: "muse-ember-1.1",
-            max_output_tokens: 8192,
-            timeout_seconds: 120,
-          }),
+          mkNode(
+            M1,
+            "ai.chat-model@1",
+            860,
+            60,
+            "Idea Generator",
+            {
+              model: "muse-ember-1.1",
+              max_output_tokens: 8192,
+              timeout_seconds: 120,
+            },
+            { metadata: { pause_after: true } },
+          ),
           mkNode(H1, "human.review@1", 1140, 60, "Approve Idea", {
             title: "Stage 1: Approve Video Idea",
             instructions:
@@ -394,11 +403,19 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
               "Write 2 distinct YouTube video scripts with short scene-by-scene storyboards for this approved idea: {{idea}} (topic: {{topic}}, audience: {{target_audience}}). Label them Variant A and Variant B. Keep each concise (under 150 words).",
             required_variables: ["idea"],
           }),
-          mkNode(M2, "ai.chat-model@1", 860, 320, "Script Variants", {
-            model: "muse-ember-1.1",
-            max_output_tokens: 8192,
-            timeout_seconds: 120,
-          }),
+          mkNode(
+            M2,
+            "ai.chat-model@1",
+            860,
+            320,
+            "Script Variants",
+            {
+              model: "muse-ember-1.1",
+              max_output_tokens: 8192,
+              timeout_seconds: 120,
+            },
+            { metadata: { pause_after: true } },
+          ),
           mkNode(FE, "control.for-each@1", 580, 560, "Scene Fan-Out", {
             max_items: 5,
             concurrency: 2,
@@ -458,11 +475,19 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
               "Polish and revise this YouTube video script & storyboard using this reviewer feedback: {{feedback}}.\n\nCurrent Script:\n{{selected_script}}",
             required_variables: ["feedback", "selected_script"],
           }),
-          mkNode(M3, "ai.chat-model@1", 2540, 100, "Script Polisher", {
-            model: "muse-ember-1.1",
-            max_output_tokens: 8192,
-            timeout_seconds: 120,
-          }),
+          mkNode(
+            M3,
+            "ai.chat-model@1",
+            2540,
+            100,
+            "Script Polisher",
+            {
+              model: "muse-ember-1.1",
+              max_output_tokens: 8192,
+              timeout_seconds: 120,
+            },
+            { metadata: { pause_after: true } },
+          ),
           mkNode(H3, "human.review@1", 2820, 100, "Final Approval", {
             title: "Stage 4: Multi-Round Script Review",
             instructions:
@@ -500,6 +525,72 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           mkEdge(M3, "response", H3, "value"),
           mkEdge(H3, "value", L2, "iteration", "continue"),
           mkEdge(L2, "done", OUT, "value"),
+        ],
+        execution_policy: DEFAULT_POLICY,
+      }
+    },
+  },
+  {
+    id: "daily-research-brief",
+    name: "Daily Research Brief (Cited + AI Gate)",
+    description:
+      "Runs durable cited web research on your topic and seed URLs, drafts an executive brief with a sticky Live AI Gate so you can edit or regenerate, and outputs the final report.",
+    difficulty: "Intermediate",
+    nodeCount: 5,
+    tags: ["Research", "Cited", "AI Gate"],
+    build: (workflowId, name) => {
+      const nIn = makeId()
+      const nRes = makeId()
+      const nPrompt = makeId()
+      const nLlm = makeId()
+      const nOut = makeId()
+      return {
+        schema_version: "1.0",
+        workflow_id: workflowId,
+        name,
+        input_schema: {
+          type: "object",
+          required: ["question"],
+          properties: {
+            question: { type: "string" },
+            seed_sources: { type: "array", items: { type: "string" } },
+          },
+        },
+        output_schema: { type: "object", additionalProperties: true },
+        nodes: [
+          mkNode(nIn, "data.input@1", 40, 160, "Topic & Sources"),
+          mkNode(nRes, "research.deep-research@1", 300, 160, "Deep Research", {
+            max_sources: 5,
+            depth: "standard",
+            max_elapsed_seconds: 60,
+            max_provider_calls: 10,
+            report_format: "markdown",
+          }),
+          mkNode(nPrompt, "ai.prompt-template@1", 580, 160, "Brief Prompt", {
+            template:
+              "Turn the following cited research summary into a crisp 5-bullet daily executive brief with action items:\n\n{{executive_summary}}",
+            required_variables: ["executive_summary"],
+          }),
+          mkNode(
+            nLlm,
+            "ai.chat-model@1",
+            860,
+            160,
+            "Executive Brief Writer",
+            {
+              model: "muse-ember-1.1",
+              max_output_tokens: 4096,
+              timeout_seconds: 120,
+            },
+            { metadata: { pause_after: true } },
+          ),
+          mkNode(nOut, "data.output@1", 1140, 160, "Final Brief"),
+        ],
+        edges: [
+          mkEdge(nIn, "value", nRes, "request"),
+          mkEdge(nRes, "report", nPrompt, "variables"),
+          mkEdge(nPrompt, "text", nLlm, "prompt"),
+          mkEdge(nLlm, "response", nOut, "value"),
         ],
         execution_policy: DEFAULT_POLICY,
       }

@@ -5,9 +5,12 @@ import com.example.aiworkflow.common.pagination.CursorPage;
 import com.example.aiworkflow.common.pagination.Cursors;
 import com.example.aiworkflow.common.problem.ProblemError;
 import com.example.aiworkflow.common.problem.ProblemException;
+import com.example.aiworkflow.execution.api.ExecutionDtos.ApproveNodeGateRequest;
 import com.example.aiworkflow.execution.api.ExecutionDtos.ExecutionDetail;
 import com.example.aiworkflow.execution.api.ExecutionDtos.ExecutionSummary;
+import com.example.aiworkflow.execution.api.ExecutionDtos.NodeExecutionVersionView;
 import com.example.aiworkflow.execution.api.ExecutionDtos.NodeExecutionView;
+import com.example.aiworkflow.execution.api.ExecutionDtos.RegenerateNodeGateRequest;
 import com.example.aiworkflow.execution.api.ExecutionDtos.StartExecutionRequest;
 import com.example.aiworkflow.execution.api.ExecutionDtos.StartExecutionResponse;
 import com.example.aiworkflow.execution.persistence.ExecutionEntity;
@@ -16,6 +19,8 @@ import com.example.aiworkflow.execution.persistence.ExecutionEventRepository;
 import com.example.aiworkflow.execution.persistence.ExecutionRepository;
 import com.example.aiworkflow.execution.persistence.NodeExecutionEntity;
 import com.example.aiworkflow.execution.persistence.NodeExecutionRepository;
+import com.example.aiworkflow.execution.persistence.NodeExecutionVersionEntity;
+import com.example.aiworkflow.execution.persistence.NodeExecutionVersionRepository;
 import com.example.aiworkflow.messaging.envelope.EnvelopeFactory;
 import com.example.aiworkflow.messaging.outbox.OutboxWriter;
 import com.example.aiworkflow.observability.AiwMetrics;
@@ -44,12 +49,16 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Service
 public class ExecutionService {
 
+    private static final java.util.Set<String> GATEABLE_AI_NODE_TYPES =
+            java.util.Set.of("ai.chat-model@1", "ai.agent@1", "ai.image-generate@1");
+
     private final ProjectService projects;
     private final WorkflowDraftService drafts;
     private final WorkflowDraftRepository draftRepository;
     private final WorkflowVersionRepository versions;
     private final ExecutionRepository executions;
     private final NodeExecutionRepository nodes;
+    private final NodeExecutionVersionRepository nodeVersions;
     private final ExecutionEventRepository events;
     private final WorkflowValidationService validation;
     private final ContractSchemaValidator schemas;
@@ -68,6 +77,7 @@ public class ExecutionService {
             WorkflowVersionRepository versions,
             ExecutionRepository executions,
             NodeExecutionRepository nodes,
+            NodeExecutionVersionRepository nodeVersions,
             ExecutionEventRepository events,
             WorkflowValidationService validation,
             ContractSchemaValidator schemas,
@@ -84,6 +94,7 @@ public class ExecutionService {
         this.versions = versions;
         this.executions = executions;
         this.nodes = nodes;
+        this.nodeVersions = nodeVersions;
         this.events = events;
         this.validation = validation;
         this.schemas = schemas;
@@ -375,6 +386,194 @@ public class ExecutionService {
     }
 
     @Transactional
+    public NodeExecutionView holdNodeGate(UUID userId, UUID projectId, UUID runId, UUID nodeId, boolean hold) {
+        ExecutionEntity run = requireRun(userId, projectId, runId);
+        if (ExecutionStateMachine.isTerminal(run.getStatus()) || "CANCELLING".equals(run.getStatus())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "RUN_NOT_GATEABLE", "Run is no longer active");
+        }
+        String nodeType = requireGateableNodeType(run, nodeId);
+        Instant now = clock.instant();
+        NodeExecutionEntity node = getOrCreateNodeRow(runId, nodeId);
+        if ("RELEASED".equals(node.getGateState())) {
+            return toNode(node);
+        }
+        UUID gateId = node.getGateId() != null ? node.getGateId() : UUID.randomUUID();
+        int revision = node.getGateRevision() + 1;
+        node.setGateId(gateId);
+        node.setGateRevision(revision);
+        if (!"AWAITING_GATE".equals(node.getGateState())) {
+            node.setGateState(hold ? "HOLD_REQUESTED" : "NONE");
+        }
+        nodes.save(node);
+
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("gate_id", gateId.toString());
+        payload.put("node_id", nodeId.toString());
+        payload.put("revision", revision);
+        payload.put("hold", hold);
+        payload.put("requested_by", userId.toString());
+        JsonNode envelope = envelopes.command(
+                "execution.node-gate-set",
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                run.getWorkflowId(),
+                run.getWorkflowVersionId(),
+                run.getId(),
+                run.getId(),
+                null,
+                "node-gate-set:" + run.getId() + ":" + nodeId + ":" + revision,
+                payload,
+                now);
+        outbox.enqueue("execution", run.getId(), "execution.node-gate-set", envelope);
+        audit.record(
+                userId,
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                "execution.node-gate-set",
+                "node",
+                nodeId,
+                objectMapper.createObjectNode().put("nodeType", nodeType).put("hold", hold).toString());
+        return toNode(node);
+    }
+
+    @Transactional
+    public NodeExecutionView approveNodeGate(
+            UUID userId, UUID projectId, UUID runId, UUID nodeId, ApproveNodeGateRequest request) {
+        ExecutionEntity run = requireRun(userId, projectId, runId);
+        if (ExecutionStateMachine.isTerminal(run.getStatus())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "RUN_NOT_GATEABLE", "Run is already terminal");
+        }
+        NodeExecutionEntity node = nodes
+                .findByExecutionIdAndNodeIdAndAttempt(runId, nodeId, 1)
+                .orElseThrow(() -> new ProblemException(HttpStatus.NOT_FOUND, "NODE_NOT_FOUND", "Node execution not found"));
+        if (!"AWAITING_GATE".equals(node.getGateState())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "GATE_NOT_WAITING", "Node is not waiting at a Live AI Gate");
+        }
+        Instant now = clock.instant();
+        UUID gateId = node.getGateId() != null ? node.getGateId() : UUID.randomUUID();
+        int revision = node.getGateRevision() + 1;
+        node.setGateId(gateId);
+        node.setGateRevision(revision);
+        node.setGateState("RELEASED");
+        nodes.save(node);
+
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("gate_id", gateId.toString());
+        payload.put("node_id", nodeId.toString());
+        payload.put("revision", revision);
+        if (request != null && request.selectedVersion() != null) {
+            payload.put("selected_version", request.selectedVersion());
+        } else {
+            payload.putNull("selected_version");
+        }
+        if (request != null && request.editedOutput() != null && !request.editedOutput().isNull()) {
+            payload.set("edited_output", request.editedOutput());
+        } else {
+            payload.putNull("edited_output");
+        }
+        payload.put("requested_by", userId.toString());
+        JsonNode envelope = envelopes.command(
+                "execution.node-gate-approve",
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                run.getWorkflowId(),
+                run.getWorkflowVersionId(),
+                run.getId(),
+                run.getId(),
+                null,
+                "node-gate-approve:" + run.getId() + ":" + nodeId + ":" + revision,
+                payload,
+                now);
+        outbox.enqueue("execution", run.getId(), "execution.node-gate-approve", envelope);
+        audit.record(userId, run.getWorkspaceId(), run.getProjectId(), "execution.node-gate-approve", "node", nodeId, null);
+        return toNode(node);
+    }
+
+    @Transactional
+    public NodeExecutionView regenerateNodeGate(
+            UUID userId, UUID projectId, UUID runId, UUID nodeId, RegenerateNodeGateRequest request) {
+        ExecutionEntity run = requireRun(userId, projectId, runId);
+        if (ExecutionStateMachine.isTerminal(run.getStatus())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "RUN_NOT_GATEABLE", "Run is already terminal");
+        }
+        requireGateableNodeType(run, nodeId);
+        NodeExecutionEntity node = nodes
+                .findByExecutionIdAndNodeIdAndAttempt(runId, nodeId, 1)
+                .orElseThrow(() -> new ProblemException(HttpStatus.NOT_FOUND, "NODE_NOT_FOUND", "Node execution not found"));
+        if (!"AWAITING_GATE".equals(node.getGateState())) {
+            throw new ProblemException(HttpStatus.CONFLICT, "GATE_NOT_WAITING", "Node is not waiting at a Live AI Gate");
+        }
+        Instant now = clock.instant();
+        UUID gateId = node.getGateId() != null ? node.getGateId() : UUID.randomUUID();
+        int revision = node.getGateRevision() + 1;
+        node.setGateId(gateId);
+        node.setGateRevision(revision);
+        nodes.save(node);
+
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("gate_id", gateId.toString());
+        payload.put("node_id", nodeId.toString());
+        payload.put("revision", revision);
+        payload.put("feedback", request.feedback().trim());
+        payload.put("requested_by", userId.toString());
+        JsonNode envelope = envelopes.command(
+                "execution.node-gate-regenerate",
+                run.getWorkspaceId(),
+                run.getProjectId(),
+                run.getWorkflowId(),
+                run.getWorkflowVersionId(),
+                run.getId(),
+                run.getId(),
+                null,
+                "node-gate-regenerate:" + run.getId() + ":" + nodeId + ":" + revision,
+                payload,
+                now);
+        outbox.enqueue("execution", run.getId(), "execution.node-gate-regenerate", envelope);
+        audit.record(userId, run.getWorkspaceId(), run.getProjectId(), "execution.node-gate-regenerate", "node", nodeId, null);
+        return toNode(node);
+    }
+
+    @Transactional(readOnly = true)
+    public List<NodeExecutionVersionView> listNodeVersions(UUID userId, UUID projectId, UUID runId, UUID nodeId) {
+        requireRun(userId, projectId, runId);
+        return nodeVersions.findByExecutionIdAndNodeIdOrderByVersionAsc(runId, nodeId).stream()
+                .map(this::toVersionView)
+                .toList();
+    }
+
+    private String requireGateableNodeType(ExecutionEntity run, UUID nodeId) {
+        JsonNode def = parse(run.getDefinitionJson());
+        for (JsonNode n : def.path("nodes")) {
+            if (nodeId.toString().equals(n.path("id").asText())) {
+                String type = n.path("type").asText();
+                if (!GATEABLE_AI_NODE_TYPES.contains(type)) {
+                    throw new ProblemException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "NODE_NOT_AI_GATEABLE",
+                            "Live AI Gates are only supported on AI nodes (chat-model, agent, image-generate)");
+                }
+                return type;
+            }
+        }
+        throw new ProblemException(HttpStatus.NOT_FOUND, "NODE_NOT_FOUND", "Node not found in workflow definition");
+    }
+
+    private NodeExecutionEntity getOrCreateNodeRow(UUID runId, UUID nodeId) {
+        return nodes.findByExecutionIdAndNodeIdAndAttempt(runId, nodeId, 1).orElseGet(() -> {
+            NodeExecutionEntity created = new NodeExecutionEntity();
+            created.setId(UUID.randomUUID());
+            created.setExecutionId(runId);
+            created.setNodeId(nodeId);
+            created.setAttempt(1);
+            created.setStatus("PENDING");
+            created.setGateState("NONE");
+            created.setActiveVersion(1);
+            created.setGateRevision(0);
+            return created;
+        });
+    }
+
+    @Transactional
     public void cancelIfActive(UUID userId, UUID projectId, UUID runId) {
         ExecutionEntity run = requireRun(userId, projectId, runId);
         if (ExecutionStateMachine.isTerminal(run.getStatus()) || "CANCELLING".equals(run.getStatus())) {
@@ -486,7 +685,27 @@ public class ExecutionService {
                 node.getStatus(),
                 parseQuiet(node.getInputJson()),
                 parseQuiet(node.getOutputJson()),
-                parseQuiet(node.getErrorJson()));
+                parseQuiet(node.getErrorJson()),
+                node.getGateId(),
+                node.getGateState(),
+                node.getActiveVersion(),
+                node.getProvenance(),
+                node.getDurationMs());
+    }
+
+    private NodeExecutionVersionView toVersionView(NodeExecutionVersionEntity v) {
+        return new NodeExecutionVersionView(
+                v.getNodeId(),
+                v.getVersion(),
+                v.getNodeType(),
+                parseQuiet(v.getOutputJson()),
+                v.getFeedback(),
+                v.getProvenance(),
+                v.getPromptTokens(),
+                v.getCompletionTokens(),
+                v.getTotalTokens(),
+                v.getDurationMs(),
+                v.getCreatedAt());
     }
 
     private JsonNode parseQuiet(String json) {

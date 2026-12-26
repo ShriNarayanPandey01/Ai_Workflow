@@ -28,6 +28,9 @@ class MessagingNames:
     EXECUTION_CANCEL_ROUTING_KEY = "execution.cancel.v1"
     EXECUTION_PAUSE_ROUTING_KEY = "execution.pause.v1"
     EXECUTION_UNPAUSE_ROUTING_KEY = "execution.unpause.v1"
+    EXECUTION_NODE_GATE_SET_ROUTING_KEY = "execution.node-gate-set.v1"
+    EXECUTION_NODE_GATE_APPROVE_ROUTING_KEY = "execution.node-gate-approve.v1"
+    EXECUTION_NODE_GATE_REGENERATE_ROUTING_KEY = "execution.node-gate-regenerate.v1"
     EXECUTION_STARTED_ROUTING_KEY = "execution.started.v1"
     EXECUTION_WAITING_ROUTING_KEY = "execution.waiting.v1"
     EXECUTION_PAUSED_ROUTING_KEY = "execution.paused.v1"
@@ -38,6 +41,7 @@ class MessagingNames:
     NODE_STARTED_ROUTING_KEY = "node.started.v1"
     NODE_COMPLETED_ROUTING_KEY = "node.completed.v1"
     NODE_FAILED_ROUTING_KEY = "node.failed.v1"
+    NODE_GATE_UPDATED_ROUTING_KEY = "node.gate-updated.v1"
 
     TASK_COMMANDS_QUEUE = "aiw.task.commands.v1"
     TASK_RESULTS_QUEUE = "aiw.task.results.v1"

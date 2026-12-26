@@ -62,6 +62,7 @@ class ExecutionResilienceTest {
                 null,
                 executions,
                 nodes,
+                null,
                 events,
                 null,
                 null,
